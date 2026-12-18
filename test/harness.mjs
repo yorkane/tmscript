@@ -141,6 +141,30 @@ class FakeDocument {
   }
 }
 
+// Shared localStorage stand-in. Pass the same object as `storage` to two
+// harnesses to simulate reloads or two tabs of the same origin.
+export class FakeStorage {
+  constructor(initial = {}) {
+    this.map = new Map(Object.entries(initial));
+    this.failReads = false;
+    this.failWrites = false;
+    this.setCalls = 0;
+  }
+  getItem(key) {
+    if (this.failReads) throw new Error('mock localStorage read blocked');
+    return this.map.has(String(key)) ? this.map.get(String(key)) : null;
+  }
+  setItem(key, value) {
+    if (this.failWrites) throw new Error('mock localStorage write blocked (quota)');
+    this.setCalls += 1;
+    this.map.set(String(key), String(value));
+  }
+  removeItem(key) { this.map.delete(String(key)); }
+  clear() { this.map.clear(); }
+  key(i) { return [...this.map.keys()][i] ?? null; }
+  get length() { return this.map.size; }
+}
+
 export function createHarness(options = {}) {
   const doc = new FakeDocument();
   const location = { href: options.href || 'https://www.wnacg.com/photos-index-aid-413137.html' };
@@ -155,6 +179,9 @@ export function createHarness(options = {}) {
   const observers = [];
   const rafQueue = new Map();
   let rafNextId = 1;
+  const storage = options.storage || new FakeStorage(options.storageInitial || {});
+  if (options.failStorageReads) storage.failReads = true;
+  if (options.failStorageWrites) storage.failWrites = true;
 
   const sandbox = {
     document: doc,
@@ -193,6 +220,7 @@ export function createHarness(options = {}) {
     }
   };
   sandbox.window = sandbox;
+  sandbox.localStorage = storage;
   sandbox.prompt = (text, defaultValue) => {
     stats.prompts += 1;
     promptCalls.push({ text, defaultValue });
@@ -301,6 +329,9 @@ export function createHarness(options = {}) {
   const dispatchWindow = (type) => {
     for (const fn of (windowListeners.get(type) || []).slice()) fn({ type });
   };
+  const dispatchStorage = (key = 'whc.submissions.v1') => {
+    for (const fn of (windowListeners.get('storage') || []).slice()) fn({ type: 'storage', key });
+  };
   const thumbHost = () => doc.getElementById('whc-userscript-thumbs-8e4b2d');
   const thumbShadow = () => {
     const host = thumbHost();
@@ -315,6 +346,7 @@ export function createHarness(options = {}) {
 
   return {
     doc, sandbox, location, store, requests, menus, promptCalls, stats, dom,
+    storage, dispatchStorage,
     runAgain: run,
     setThrowOnRequest: (v) => { throwOnRequest = v; },
     pushPrompt: (value) => promptQueue.push(value),

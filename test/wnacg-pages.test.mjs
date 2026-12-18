@@ -54,7 +54,7 @@ test('v1.1.2 page-qualified WNACG URL: main panel accepts and POSTs the exact cu
     assert.deepEqual([...new URLSearchParams(o.data).keys()], ['url']);
     assert.equal(o.timeout, 20000);
     assert.equal(o.anonymous, true);
-    assert.equal(h.dom.submit.disabled, true);
+    assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true');
     h.respond(0, OK202);
     assert.equal(h.statusKind, 'success');
     assert.match(h.statusText, /runId: run-page5-1/);

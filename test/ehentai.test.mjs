@@ -187,7 +187,7 @@ test('e-h row button: in-flight per row, 202 shows runId, pending row blocks rep
   h.thumbButtons()[0].click();
   assert.equal(h.requestCount, 1);
   assert.equal(h.thumbButtons()[0].textContent, '提交中…');
-  assert.equal(h.thumbButtons()[0].disabled, true);
+  assert.equal(h.thumbButtons()[0].getAttribute('aria-disabled'), 'true');
   h.thumbButtons()[0].click();
   assert.equal(h.requestCount, 1, 'same row button must not double-submit while pending');
   h.thumbButtons()[1].click();
@@ -197,7 +197,11 @@ test('e-h row button: in-flight per row, 202 shows runId, pending row blocks rep
   assert.equal(h.thumbButtons()[1].textContent, '提交中…');
   assert.match(h.statusText, /runId: run-eh-row-1/);
   h.respond(1, { status: 429, responseText: JSON.stringify({ ok: false, message: 'rate limited' }) });
-  assert.equal(h.thumbButtons()[1].textContent, '重试');
+  assert.equal(h.thumbButtons()[1].textContent, '提交失败');
+  assert.equal(h.thumbButtons()[1].getAttribute('aria-disabled'), 'true');
+  const before = h.requestCount;
+  h.thumbButtons()[0].click(); h.thumbButtons()[1].click();
+  assert.equal(h.requestCount, before, 'accepted/failed rows remain locked');
   h.thumbButtons()[2].click(); h.fire(2, 'timeout');
   assert.equal(h.thumbButtons()[2].textContent, '待确认');
   assert.match(h.statusText, /结果未知/);
@@ -207,7 +211,7 @@ test('e-h row buttons keep normal title links navigable and use an unchanged abs
   const h = createHarness({ ...preset(), href: LIST });
   const { rows } = addEhTable(h, 1);
   // Anchor default click is not prevented by the script: no global click listener.
-  assert.deepEqual(h.windowListenerTypes.sort(), ['resize', 'scroll']);
+  assert.deepEqual(h.windowListenerTypes.sort(), ['resize', 'scroll', 'storage']);
   assert.equal(rows[0].anchor.listeners.get('click'), undefined);
   const a = rows[0].anchor;
   a.href = 'https://e-hentai.org/g/4411000/abcd100000/?nw=session&x=%E4%B8%AD#page';
@@ -219,7 +223,7 @@ test('e-h row buttons keep normal title links navigable and use an unchanged abs
 
 test('static: e-h row path never reads visible text or removes hidden previews', () => {
   const s = SCRIPT_SOURCE;
-  assert.match(s, /^\/\/ @version\s+1\.1\.2$/m);
+  assert.match(s, /^\/\/ @version\s+1\.3\.0$/m);
   assert.equal((s.match(/function scanEhentaiRows/g) || []).length, 1);
   assert.match(s, /table\.itg\.gltc \.glthumb/);
   assert.match(s, /td\.gl3c\.glname a\[href\]/);

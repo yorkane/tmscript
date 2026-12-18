@@ -127,26 +127,27 @@ test('e-h Thumbnail view: clicking each button POSTs exactly that thumbnail anch
 
 test('e-h Thumbnail view: per-card pending is independent; same card cannot double submit; others remain usable', () => {
   const h = createHarness({ ...preset(), href: LIST }); h.setViewport(1280, 900);
-  const { cards } = addThumbGrid(h, 25);
+  addThumbGrid(h, 25);
   const [b0, b1] = h.thumbButtons();
   b0.click(); assert.equal(h.requestCount, 1);
-  assert.equal(b0.textContent, '提交中…'); assert.equal(b0.disabled, true);
-  assert.equal(b0.click(), false, 'disabled pending button ignores a second click');
+  assert.equal(b0.textContent, '提交中…'); assert.equal(b0.getAttribute('aria-disabled'), 'true');
+  assert.equal(b0.click(), true, 'aria-disabled button still receives click so its guard can prevent default');
+  assert.equal(b0.lastClickEvent.defaultPrevented, true);
   assert.equal(h.requestCount, 1, 'no duplicate request while pending');
   assert.equal(b1.disabled, false); assert.equal(b1.textContent, '下载');
   b1.click(); assert.equal(h.requestCount, 2); assert.equal(b1.textContent, '提交中…');
   h.respond(0, OK202);
-  assert.equal(b0.textContent, '已受理'); assert.equal(b0.disabled, false);
-  assert.equal(b1.textContent, '提交中…'); assert.equal(b1.disabled, true);
+  assert.equal(b0.textContent, '已受理'); assert.equal(b0.getAttribute('aria-disabled'), 'true');
+  assert.equal(b1.textContent, '提交中…'); assert.equal(b1.getAttribute('aria-disabled'), 'true');
   assert.ok(h.allVisibleText().includes('run-eh-thumb-1'));
+  b0.click(); assert.equal(h.requestCount, 2, 'accepted card stays locked');
   h.respond(1, { status: 429, responseText: JSON.stringify({ ok: false, error: 'rate limited' }) });
-  assert.equal(b1.textContent, '重试'); assert.equal(b1.disabled, false);
+  assert.equal(b1.textContent, '提交失败'); assert.equal(b1.getAttribute('aria-disabled'), 'true');
   assert.ok(h.statusText.includes('429'));
-  // Manual retry after settle is allowed; no automatic retry happens before.
-  assert.equal(h.requestCount, 2);
-  b1.click(); assert.equal(h.requestCount, 3);
-  h.fire(2, 'timeout');
-  assert.equal(b1.textContent, '待确认'); assert.equal(b1.disabled, false);
+  b1.click(); assert.equal(h.requestCount, 2, 'failed card stays locked; no manual retry');
+  h.thumbButtons()[2].click(); h.fire(2, 'timeout');
+  assert.equal(h.thumbButtons()[2].textContent, '待确认');
+  assert.equal(h.thumbButtons()[2].getAttribute('aria-disabled'), 'true');
   assert.ok(h.statusText.includes('结果未知'));
   assert.equal(h.requestCount, 3, 'timeout must not auto-retry');
 });
@@ -241,5 +242,5 @@ test('e-h Thumbnail view static: real fixture has div.itg.gld + gl3t>a>img, no g
   assert.equal(fx.includes('@supports(display:grid)'), true, 'real thumbnail-view grid CSS kept');
   assert.equal(fx.includes('4411485'), false, 'real gid removed');
   assert.equal(fx.includes('<script'), false, 'no remote/script content');
-  assert.ok(SCRIPT_SOURCE.includes('@version      1.1.2'), 'v1.1.2 still supports dm_t');
+  assert.ok(SCRIPT_SOURCE.includes('@version      1.3.0'), 'v1.3.0 still supports dm_t');
 });

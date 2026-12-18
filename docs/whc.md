@@ -1,9 +1,9 @@
 # WHC 页面投递 — Tampermonkey 用户脚本
 
-在 WNACG / E-Hentai 的图库页面右下角显示一个小面板，**手动点击**后把**当前页面 URL** 用表单字段 `url` POST 给 WHC（由 Dagu 排队下载入库）。在列表页，还给图库链接加一枚小的悬浮「**下载**」按钮：点击它提交**该链接的 href**，不打开链接、不提交列表页 URL。覆盖 WNACG 列表（`<img>` 缩略图）、e-hentai Compact 标准列表（标题链接右上角，v1.1.1）和 e-hentai **Thumbnail 缩略图视图**（`dm_t`；v1.1.1 同一脚本已自动支持，见 §3.4）。**v1.1.2 起**还直接把 WNACG 的**分页图库 URL**（`photos-index-page-5-aid-N.html` / `photos-slide-page-…`）当作当前页提交，见 §3.5。
+在 WNACG / E-Hentai 的图库页面右下角显示一个小面板，**手动点击**后把**当前页面 URL** 用表单字段 `url` POST 给 WHC（由 Dagu 排队下载入库）。在列表页，还给图库链接加一枚小的悬浮「**下载**」按钮：点击它提交**该链接的 href**，不打开链接、不提交列表页 URL。覆盖 WNACG 列表（`<img>` 缩略图）、e-hentai Compact 标准列表（标题链接右上角，v1.1.1）和 e-hentai **Thumbnail 缩略图视图**（`dm_t`；v1.1.1 同一脚本已自动支持，见 §3.4）。**v1.1.2 起**还直接把 WNACG 的**分页图库 URL**（`photos-index-page-5-aid-N.html` / `photos-slide-page-…`）当作当前页提交，见 §3.5。**v1.3.0 起**在 `localStorage` 记一份最小提交账本：已发送过的目标（受理、失败或未知）都会锁定、不会重复 POST，见 §3.6。
 
 - **产物**：[whc.user.js](../whc.user.js)（单文件，可直接导入 Tampermonkey；无构建、无外部依赖、无外部资源）
-- **当前版本**：1.1.2（在 1.1.1 基础上加入 WNACG 分页 URL 识别：`photos-index|photos-slide -page-<1..999999> -aid-<数字>.html`，与原三种 index 表单共用同一 `aid` 去重键；当前页原 href 直接提交）
+- **当前版本**：1.3.0（在 1.1.2 的基础上加入本地提交账本：`localStorage` 的 `whc.submissions.v1`；任一入口发送前同步 claim，202→accepted / HTTP 错误→failed / 超时等→unknown，**全部永久锁定不重复提交**，刷新/跨 tab 同步，详见 §3.6）
 - **只在这些站点注入**：`www.wnacg.com`、`wnacg.com`、`e-hentai.org`（不含 ExHentai）。其他站点（包括 Noco、Dagu 管理页、邮箱/支付等）不运行。
 - **不含任何真实入口 URL / 令牌**。入口 URL 由你首次使用时粘贴，只存在 Tampermonkey 的脚本存储（`GM_setValue("whc.endpointUrl", …)`）。
 
@@ -13,7 +13,7 @@
 
 1. Chrome 点 Tampermonkey 图标 → **管理面板**（Dashboard）。
 2. 打开 **实用工具 → 导入文件**，选择 [whc.user.js](../whc.user.js)；或点 **+ 新建脚本**，用 [whc.user.js](../whc.user.js) 全文替换编辑器内容。
-3. 确认 / 保存（Ctrl/Cmd+S）。编辑器顶部应看到 `@version 1.1.2`、`@noframes`，且 `@match` 只有这三条：
+3. 确认 / 保存（Ctrl/Cmd+S）。编辑器顶部应看到 `@version 1.3.0`、`@noframes`，且 `@match` 只有这三条：
    - `https://www.wnacg.com/*`
    - `https://wnacg.com/*`
    - `https://e-hentai.org/*`
@@ -54,19 +54,19 @@ https://da.c.gatepro.cn/whc/<token>      # token: [A-Za-z0-9._~-]{1,256}，可�
 3. 面板内显示结果（纯文本 `textContent`，不会自动消失）：
    - **成功**（HTTP 2xx 且 JSON `ok:true`）：显示 `已提交到 Dagu（HTTP 202，已受理）` 与 `runId`（无则显示「未返回」）。
      - 这只表示 Dagu **已受理排队**，**不代表下载完成**，也不保证页面来源一定被支持；后台 DAG 会继续校验/下载/归档。
-     - 脚本**不轮询**、不自动重试；成功后可再手动点一次（后端对已处理 URL 会幂等跳过）。
+     - 脚本**不轮询**、不自动重试；此目标已写入本地账本（accepted）并保持锁定，**再次点击不会重复提交**（§3.6）。
    - **失败**：按状态显示原因与服务器可读说明。
-   - **不确定**：超时 / 网络错误 / 中止 / 非预期响应 → 黄色「**结果未知，可能已受理；请先不要重复提交，稍后再试**」。不自动重试；结束后按钮解锁，由你决定。
+   - **不确定**：超时 / 网络错误 / 中止 / 非预期响应 → 黄色「**结果未知，可能已受理；请先不要重复提交，稍后再试**」。不自动重试；记入本地账本为 unknown 并保持锁定（按钮「结果未知（已锁定）」），不会再次发送。
 4. 点「收起 / 展开」可折叠面板；不占导航、不挡整页控件。
 
 ### 3.2 列表页缩略图上的「下载」按钮（新增，v1.1.0）
 
 打开 WNACG 的图库列表（如 `/albums.html`、`/albums-index.html`、`/albums-index-cate-*.html`、`/albums-favorite_ranking.html` 等），页面会在**每张符合条件的内容缩略图的右下角**浮一枚小按钮：
 
-- 初始「**下载**」→ 点击后「**提交中…**」（禁用）→ 「**已受理**」（成功）或「**重试**」（错误）/「**待确认**」（超时/网络/非 JSON 等未知结果）。鼠标悬停有说明（`title`），`aria-label` 为「…：投递此链接到 WHC」。
+- 初始「**下载**」→ 点击后「**提交中…**」→ 「**已受理**」（202 成功）或「**提交失败**」（错误）/「**待确认**」（超时/网络/非 JSON 等未知结果）/「**等待确认**」（刷新后遗留的 pending）。鼠标悬停有说明（`title`），`aria-label` 为「…：投递此链接到 WHC」。**发送过的按钮之后都保持锁定**（`aria-disabled="true"`，不再是可点的「重试」/「下载」，见 §3.6）。
 - **点击按钮只提交该缩略图链接的 `anchor.href`**（原样，含 query/hash；点击瞬间读取），**不会**被入口跳到或打开链接，**不是**提交当前列表页地址。按钮的 click handler 只对自己调用 `preventDefault` + `stopPropagation`；不注册全站点击监听。
 - 提交的就是普通 POST 的 `url` 字段（见 §4），`runId` 等结果显示在右下角面板「所选链接：…」以及按钮状态。成功只表示已受理，不代表下载完成。
-- **每个链接独立状态**：A 在提交中时 B 仍可点（各自一个 GM POST）；**同一个**链接提交中再点会被忽略（disabled + pending 检查），结束后可手动重提。
+- **每个链接独立状态**：A 在提交中时 B 仍可点（各自一个 GM POST）；**同一个**链接提交中再点会被忽略，且**任何结果（success/failed/unknown）后都不会再发**——账本永久锁定（§3.6）。
 - 仅拦截这些按钮所在的 overlay 区域；不会阻止页面滚动、普通链接或站内 JS。面板与按钮都读同一个已存入口 URL（未设置时点按钮会先弹配置）。
 
 **怎么判定「内容缩略图链接」**（全部发生在本地，不发请求、不加载图片）：
@@ -117,7 +117,7 @@ https://da.c.gatepro.cn/whc/<token>      # token: [A-Za-z0-9._~-]{1,256}，可�
 - **怎么算 Thumbnail 视图**：e-hentai 站内显示模式下拉框 value=`t` 时跳转 `https://e-hentai.org/?inline_set=dm_t`。匿名请求这个地址会 `302` 并 `Set-Cookie: sl=dm_1`，随后 `GET /` 返回 200 的 Thumbnail HTML（35,698 B；不绕过任何验证，也不保存真实 cj）。`dm_l` 是 Compact（§3.3 的 `table.itg.gltc`）；`dm_m`（Minimal，`table.itg.gltm`）当前没有按钮，可切回 Thumbnail/Compact 或用右下角面板。脚本**不读取、不写入 cookie**，只是对匿名拿到的 HTML 做离线结构分析。
 - **缩略图视图真实结构**（匿名首页实查）：`<div class="itg gld">` → 25 个 `<div class="gl1t">` 卡片。每卡：`<div class="gl3t" style="height:…;width:…"><a href="https://e-hentai.org/g/<gid>/<tok>/"><img …></a></div>`（图在 `<a>` 内）；另有同 href 的标题 `<a><div class="gl4t glname glink">TITLE</div></a>`，以及 `.gl5t` 页脚里的 torrent 小图标链接。卡片尺寸因图高不同（如 233×375 等），有 `@supports(display:grid)` 的 5 列 grid 响应式布局（页面内联样式 + `g.css`）。
 - **自动套用的规则**：这些 `<a>` 就是 §3.2 说的常规「gallery `a[href]` + 内部显著 `<img>`」。所以 25 个图片锚点 → 25 条 record / 25 枚按钮（**不是 50**：标题纯文字锚点无按钮、torrent 15px 小 icon 无按钮，且同 `targetKey` 去重）；按钮在**图片的右下角内侧**（`right-6`, `bottom-6`），不依赖 hover、不点开走图、不改页面 DOM/CSS，也不读页面文字。**不是**把按钮放在隐藏的 `.glthumb` hover 预览上（那是 Compact 列表，由 §3.3 行旁路处理）。
-- **动态/滚动/状态**：与 §3.2 相同——每个链接独立 `下载 → 提交中… → 已受理/重试/待确认`；同一 img 按钮提交中 disabled，其它卡片不受影响；`scroll`/`resize` 用 rAF 重定位，首屏外卡片滚入后出现；`MutationObserver` 处理动态 DOM；点击提交的是**被点缩略图所在锚点当前的 `href`**（保留 query/hash），阻止本次跳转、不提交列表页 URL。
+- **动态/滚动/状态**：与 §3.2 相同——每个链接独立 `下载 → 提交中… → 已受理/提交失败/待确认/等待确认`，之后保持锁定（§3.6）；同一 img 按钮提交中与之后都锁定，其它卡片不受影响；`scroll`/`resize` 用 rAF 重定位，首屏外卡片滚入后出现；`MutationObserver` 处理动态 DOM；点击提交的是**被点缩略图所在锚点当前的 `href`**（保留 query/hash），阻止本次跳转、不提交列表页 URL。
 - **验证**：`test/ehentai-thumbview.test.mjs` 7 个单测（真脚本 + 假 DOM）与 `test/browser-eh-thumbview-smoke.mjs` 的 headless Chrome 截图/断言。fixture [test/fixtures/ehentai-thumbview.html](../test/fixtures/ehentai-thumbview.html) 由匿名真实 dm_t HTML/CSS 清洗：25 卡、合成 gid `6600000+`、假 token `aaaaaaaaaaaa`、本地 data-URI 图、去脚本。Chrome 实测 25 卡 / 25 图锚点 / 50 gallery 锚点（含标题）/ 25 按钮，初始 8 个可见且都在自己缩略图内、无重叠；CDP 鼠标点第一枚 → 1 个 mock POST `url=https%3A%2F%2Fe-hentai.org%2Fg%2F6600000%2Faaaaaaaaaaaa%2F`、无跳转 →「已受理」；滚到底（scrollY 2372）后 5 个可见、仍 1 请求；点图片普通区域未被脚本拦截（`defaultPrevented=false`）。另有同伴用匿名真实 dm_t HTML 实测 v1.1.1：25 record/25 按钮、初始 10 可见、底部滚动后 14 可见、点第 0 个只发 1 个 mock POST 并对应其 gallery href、普通点击照常跳转。
 - **限制**：`dm_m` Minimal 视图暂时无按钮；若站点大幅改版使缩略图不再位于 gallery `a[href]` 内且失去显著 img/背景层，则不显示按钮（可回退右下角面板）；按钮可能覆盖缩略图右下角 72×30 小块。不宣称所有 e-h 皮肤都覆盖。
 
@@ -133,6 +133,21 @@ WNACG 的分页看图页 URL 形如 `https://www.wnacg.com/photos-index-page-5-a
 - **只读实查（2026-12-18，匿名）**：真实 page-5 页面 `/photos-index-page-5-aid-414198.html` 是 049–060 页，12 张卡片是 `a[href="/photos-view-id-…"] > img`（24 个 img 重复其中 12 个 view-id），另有 6 个推荐作品 `.ar_item`（`a.ar_item > .ar_cover > img`，href 为 `photos-index-aid-<其它aid>.html`）、9 个页数文字链接与 feed/comment 文字链接——脚本只给 6 个推荐作品各一枚按钮，view-id/文字链不加按钮。该样本 **未提交任何真实请求**（不在库，真实提交会触发下载）；仅读公开 HTML 与 mock 测试。
 - **测试**：`test/wnacg-pages.test.mjs`（5 个：主面板分页直投 / 严格边界拒绝 / 同 aid 多种 page 变体去重 / 真实 page-5 形状推荐区 6 按钮 / page-5 slide 缩略按钮），`npm run test:wnacg-pages`。
 
+### 3.6 本地提交记录 / 防重复提交（v1.3.0 新增）
+
+- **存储位置**：当前页面 origin 的 `window.localStorage`，key `whc.submissions.v1`，JSON 形如 `{v:1, records:{...}}`。只读写这一个 key；不写 cookie、不清站点其它数据。
+- **身份**：WNACG 按 **aid**（如 `wnacg:413137`；photos-index/photos-slide/download-index、`-page-…` 分页、query/hash/尾斜都是同一作品）；e-hentai 按 **gid**（如 `ehentai:4410253`，**不区分**路径十六进制 token 大小写或 token 本身，所以同一 gallery 的不同 token、列表缩略图与详情页都是同一目标）；通过「仍要提交当前页」的未知页面用 `url:` + 16 位单向散列，不存原 URL。WNACG 与 e-h 的命名空间不同。
+- **每条记录**：`status` ∈ `pending` / `accepted` / `failed` / `unknown`，加 `at` / `updatedAt` 毫秒时间戳、成功时的 `runId`、错误时的短 `code`（如 `http_400`）。**不存**入口 URL、入口令牌、e-h 路径 token、完整 URL、请求体、headers、服务端 message。
+- **规则**：**点一次就会把该目标锁定**。在调用 `GM_xmlhttpRequest` 之前**同步**写入 `pending` claim。202 `ok:true` → `accepted`；HTTP 错误（400/401/405/413/415/429/5xx）或 2xx `ok:false` → `failed`；超时 / onerror / onabort / 非 JSON 2xx → `unknown`；刷新或崩溃遗留的 `pending` → 显示「等待确认（已锁定）」/ 按钮「等待确认」。**任何状态都不会自动重试，也不能再手动重发**（accepted、failed、unknown 全部锁定，避免重复排队；失败≠成功，但一样不再发）。
+- **所有入口共享同一账本**：右下角「投递到 WHC」当前页、「仍要提交当前页」override、WNACG 列表缩略图、e-h Compact 行按钮、e-h Thumbnail 卡片按钮，都读写同一 identity。在列表点某 aid 的「下载」后，打开该作品页，主面板显示已锁定；在 page5 主面板提交后，同 aid 的缩略图按钮（含 photos-slide / 其它分页）也锁定；e-h 手动页与缩略图同理。不同目标各自独立：A 在提交中时 B 仍可提交（可并发）。
+- **按钮状态**：`下载` → `提交中…` → `已受理` / `提交失败` / `待确认` / `等待确认`。锁定按钮用 **`aria-disabled="true"`**（不是 HTML `disabled`）：click handler 仍先 `preventDefault` / `stopPropagation` / `stopImmediatePropagation`，再查账本阻止重发，所以不会「点穿」到底层缩略图链接或站点代码。
+- **主面板按钮**：「投递到 WHC」→「正在提交…」→「已受理（已锁定）」/「提交失败（已锁定）」/「结果未知（已锁定）」/「等待确认（已锁定）」。成功后仍显示 `runId`。
+- **跨标签页**：监听 `window` 的 `storage` 事件（同 origin 的其它 tab 修改 ledger 时触发），让其它 tab 的按钮/面板即时同步。点击时也会先重读 localStorage，所以 storage event 尚未到达时也能挡住已写入的 claim。`localStorage` 没有原子 CAS：两个 tab 在毫秒级**同时**点同一目标，理论上有极小的竞态窗口（best effort），后端幂等是最后防线。
+- **坏数据 / 存储异常**：JSON 损坏、schema 版本不符、记录字段非法 → 当作空账本，下一次成功 claim 会把它覆盖修复。`localStorage.getItem/setItem` 抛错（被禁用、quota）不崩溃：仍会用**内存 claim** 锁住，并在状态文字提示「注意：本浏览器无法写入本地记录（localStorage）…」；这种内存锁刷新后可能丢失，提示里会告诉你不要重复点。存储恢复后会把内存记录合并写回。
+- **没有后台动作**：没有定时器、没有轮询、不自动提交；只有你点击才发送。
+- **限制（如实）**：① 只在**同一浏览器、同一 origin、未清站点数据**时识别。`www.wnacg.com` 与 `wnacg.com` 的 localStorage 互不相通（各 host 一份），e-hentai 的 origin 是 `e-hentai.org`。② 无痕模式 / 其它浏览器 / 其它设备 / 换 host / 手动清站点数据后记录消失，可再次手动点（后端对已处理 URL 幂等跳过）。③ localStorage 同源页面脚本可读：里面只有 aid/gid、状态、时间、runId（可选），**没有**入口 URL、令牌或完整 URL；但能看出你提交过哪些作品。④ `pending` 表示「已发（或即将发）请求、尚未收到结果」；刷新后永远显示「等待确认」，脚本不会自动恢复/重发，请凭 runId 在 Dagu 查询。⑤ 失败也锁定是有意的；如需重新尝试，得手动重置（见下）。⑥ 未配置 / prompt 取消 / 入口格式无效 / 只是「当前页面暂不支持」警告：**不写 claim、不发请求、不锁**；真正点「仍要提交当前页」发出后才记录。
+- **重置记录**：浏览器站点设置里清除该站点数据，或 DevTools → Application → Local Storage 删除 `whc.submissions.v1` 这一项（不影响站点其它 key），然后刷新。**菜单「清除 WHC 投递地址」只删入口配置，不清提交记录**；重设入口后仍认出已提交过的目标。
+
 ## 4. 请求契约（与后端一致）
 
 每次点击时读取**点击瞬间**的地址：详情页面板用 `location.href`；缩略图按钮用该 `anchor.href`。测试了 query、Unicode、`&`、`#` 原样往返；不剥离、不改写，由后端规范化。请求正文只：
@@ -145,7 +160,7 @@ url=<encodeURIComponent(...)>          # new URLSearchParams({ url: href }).toSt
 ```
 
 - **仅一个 `url` 字段**；不发送 title、不发送 Authorization / API key / X-*、不读 cookie。`GM_xmlhttpRequest` 设置 `anonymous: true`（不带 cookie）与 20 秒 timeout。
-- 不自动重试、没有定时器、没有轮询、没有 fetch；只有你点击才发请求。请求前在内存里校验入口匹配固定 host/path。
+- 不自动重试、没有定时器、没有轮询、没有 fetch；只有你点击才发请求。请求前会在内存里校验入口匹配固定 host/path，并先同步写入本地账本的 `pending` claim（§3.6）。
 - 脚本不设 Referer 头（`GM_xmlhttpRequest` 是否附带来源 Referer 由 Tampermonkey/浏览器决定，不属于脚本字段）。
 
 ## 5. 结果文案 / 错误对照
@@ -153,26 +168,27 @@ url=<encodeURIComponent(...)>          # new URLSearchParams({ url: href }).toSt
 | HTTP / 情形 | 面板 / 按钮 |
 | --- | --- |
 | 2xx + JSON `ok:true` | 成功，显示 runId（后台继续处理）；按钮「已受理」 |
-| 2xx 但不是预期 JSON（或 `ok:false`） | 不叫成功；`ok:false` 显示服务端说明；非预期 2xx 显示「结果未知」；按钮「待确认」 |
+| 2xx 但不是预期 JSON | 不叫成功；显示「结果未知」；按钮「待确认」，locked（unknown） |
+| 2xx `ok:false` | 显示服务端说明；「没有受理」；按钮「提交失败」，locked（failed） |
 | 400 | 「请求被拒绝（HTTP 400）」+ 服务端 message/error（截断）；多为 URL/表单问题 |
 | 401 | 「入口地址中的令牌无效或已更新」→ 菜单重新粘贴完整入口 URL |
 | 405 / 415 | 入口不接受该方法/请求格式（确认入口 URL 是否完整） |
 | 413 | 「URL 或请求过长（HTTP 413）」 |
 | 429 | 「提交太频繁（HTTP 429），请稍后再试」 |
-| 502 / 503 / 504 | 「Dagu 暂时无法接收（HTTP 502/503/504），请稍后重试」+ 服务端说明 |
+| 502 / 503 / 504 | 「Dagu 暂时无法接收（HTTP 502/503/504），请稍后重试」+ 服务端说明；记 failed 并锁定 |
 | 其它 4xx/5xx | 「请求失败（HTTP xxx）」+ 服务端说明（若提供） |
-| timeout / onerror / onabort | 「结果未知，可能已受理；请先不要重复提交，稍后再试」 |
+| timeout / onerror / onabort | 「结果未知，可能已受理；请先不要重复提交，稍后再试」；记 unknown 并锁定 |
 
 - **不**把服务器返回的任意 HTML 渲染成页面：所有文本只赋给 `textContent`，不拼 `innerHTML`；服务器说明清洗控制字符、**截断**，状态里若回显了入口 URL 或其 token 会替换为 `[已隐藏]`。
 - 面板/按钮**不显示已保存的入口地址**，prompt 初始值永远为空串；无 console 日志。
-- 失败/未知后按钮解锁，可手动重提；服务器说明只是提示，最终以下一步为准。
+- **失败/未知后也不解锁**（v1.3.0，§3.6）：任何已发送的请求都把该目标记入账本并永久锁定，按钮/主面板不再接受重发。服务器说明只是提示。若要重置该目标，需手动清除站点数据或删除 `whc.submissions.v1`。
 
 ## 6. 权限与安全边界
 
 UserScript 头（完整见文件顶部）：
 
 - `@match` 只有 `https://www.wnacg.com/*`, `https://wnacg.com/*`, `https://e-hentai.org/*`
-- `@noframes`、`@run-at document-idle`、`@version 1.1.2`、`@namespace local.whc.userscript`
+- `@noframes`、`@run-at document-idle`、`@version 1.3.0`、`@namespace local.whc.userscript`
 - `@grant`：`GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_registerMenuCommand`, `GM_xmlhttpRequest`（仅此 5 个）
 - `@connect da.c.gatepro.cn`（仅这一个跨域目标）
 
@@ -192,11 +208,11 @@ UserScript 头（完整见文件顶部）：
 
 ### 6.2 读什么 / 不读什么
 
-- **面板**：除自己的 UI 节点外，只读 `location.href`；不读页面正文、`document.title`、cookie、localStorage/sessionStorage、window 全局数据。
+- **面板**：除自己的 UI 节点外，只读 `location.href` 与**自己的** localStorage 账本 key（`whc.submissions.v1`，§3.6）；不读页面正文、`document.title`、cookie、站点其它 storage 数据、window 全局数据。
 - **缩略图 overlay**（v1.1.0 新增）：会读取 `document.querySelectorAll("a[href]")` 的 **href**、候选元素的 `getBoundingClientRect()`、`getComputedStyle()`（只为 `display/visibility/opacity/backgroundImage` 与 `::before/::after`），以及 `data-bg` / `data-background-image` 属性。**不读**元素文字 `textContent`/`innerText`、`document.title`、页面 cookie、storage、页面脚本变量；不向页面请求图片，不预加载，不请求来源页。
 - **不修改**页面链接、DOM 内容或主题样式；不触发自动点击。只在自己按钮 click 内 `preventDefault`/`stopPropagation`。
 - **UI 隔离**：面板与 overlay 都在 **closed Shadow DOM**（`attachShadow({mode:"closed"})`），使用 `adoptedStyleSheets`（不可用则 shadow 内 style 回退）；不改页面全局 CSS，不写 localstorage/cookie。事件只绑在自己的按钮。
-- **入口和令牌只通过 Tampermonkey 的 GM 存储**保存；不写 localStorage、不写页面 DOM、不写日志、不暴露到 `window`。请求只可能发往通过严格正则的 `https://da.c.gatepro.cn/whc/<单段>`；不读取本地文件、不访问其他域名。
+- **入口和令牌只通过 Tampermonkey 的 GM 存储**保存（`whc.endpointUrl`）；**不写 localStorage 的入口/令牌**，不写页面 DOM、不写日志、不暴露到 `window`。localStorage 只写 §3.6 的最小提交账本（aid/gid、状态、时间、runId），绝不包含入口 URL/token、e-h 路径 token 或完整 URL。请求只可能发往通过严格正则的 `https://da.c.gatepro.cn/whc/<单段>`；不读取本地文件、不访问其他域名。
 - **残余风险（如实说明）**：首次配置用 `window.prompt` 弹输入框。它在**来源网页的窗口上下文**中呈现，Tampermonkey 沙箱随版本/浏览器而异；恶意页面理论上可尝试 hook `prompt`。脚本本身不把令牌放进 DOM 或全局变量，但挡不住页面 hook 浏览器 API。建议先在可信图库页面或先用 Tampermonkey 菜单设好；入口 URL 的路径令牌也会出现在网络层（POST URL）及可能的浏览器历史；服务端日志脱敏由后端/网关负责。不要分享带 token 的 URL 或本机调试日志。
 
 ### 6.3 修改配置与排查
@@ -204,7 +220,7 @@ UserScript 头（完整见文件顶部）：
 - 面板显示「尚未设置入口地址」→ 点按钮按提示粘贴，或菜单「设置 WHC 投递地址」。
 - 「已保存的入口地址格式无效」→ 用菜单重新设置**完整**入口 URL；常见原因是只粘了 token、少了 `https://da.c.gatepro.cn/whc/`，或带了引号/换行/query。
 - 401 → 令牌可能轮换，重新设置；403/404/405/415 → 确认入口 URL 是管理员提供的完整入口 URL（不要改用旧 `/whc` 或加 query）。
-- 429 → 稍后再点；502/503/504 → Dagu 暂不可用，稍后再手动试。超时/断网 → 「结果未知」；**先不要重复提交**，稍后手动再点（后端幂等）。
+- 429 → 该目标已记 failed 并锁定，不能重发（要重试先重置记录，§3.6）；502/503/504 → 同样 failed 锁定。超时/断网 → 「结果未知」unknown 锁定；**不要重复提交**。若状态是「等待确认（已锁定）」：这是刷新/关闭前的 pending，查看 Dagu runId，不要重复点。
 - **面板有、缩略图按钮没有** → 确认是列表页且卡片结构符合 §3.2（图/背景图在链接内且 ≥48px），或 e-h 标准 `table.itg.gltc` 行符合 §3.3（`.glthumb#it<gid>` + 同一行 `td.gl3c.glname` 唯一 gallery `a` 且 gid 一致）；纯文字标题没有按钮是预期。若图库卡片被站点改成新结构，请用右下角面板投递详情页并反馈。
 - **面板没出现** → 确认是三条 `@match` 之一且 HTTPS、Tampermonkey 中脚本启用、已刷新；不是 `www.e-hentai.org` / `exhentai.org`。
 - 看 Dagu 运行：拿面板上的 `runId` 到 Dagu 界面查该次执行；本脚本不提供 Dagu 登录态，也不会抓管理页。
@@ -216,21 +232,22 @@ UserScript 头（完整见文件顶部）：
 完整源码测试位于本仓库 `test/`，无第三方依赖，需要 Node.js 24（原验证环境 Node 24.21.0）。
 
 ```sh
-npm run check
-npm test                 # 5 个 node:test 文件 → 62 tests / 62 pass
-npm run test:wnacg-pages # 仅 WNACG 分页 URL 的 5 个单测
-npm run test:browser     # 可选：headless Chrome 本地 fixture 冒烟（macOS）
+npm run check                 # node --check whc.user.js
+npm test                      # 6 个 node:test 文件 → 79 tests / 79 pass
+npm run test:wnacg-pages      # 仅 WNACG 分页 URL 的 5 个单测
+npm run test:persistence      # 本地提交账本 / 防重复提交 17 个单测
+npm run test:browser          # 可选：headless Chrome 本地 fixture 冒烟（macOS）
 ```
 
-单元测试直接加载真实 `whc.user.js`，使用假 DOM 与 mock `GM_*`，不请求网络、不读取真实令牌。浏览器冒烟用一次性 headless Chrome profile 和本地拦截 fixture；测试运行产生的 `evidence/` 输出被 `.gitignore` 忽略，不随仓库提交。原开发环境的验收记录与截图未纳入公开仓库。
+单元测试直接加载真实 [whc.user.js](../whc.user.js)，使用假 DOM、假 `localStorage` 与 mock `GM_*`，不请求网络、不读取真实令牌。浏览器冒烟用一次性 headless Chrome profile 和本地拦截 fixture；测试运行产生的 `evidence/` 输出被 `.gitignore` 忽略，不随仓库提交。原开发环境的验收记录与截图未纳入公开仓库。
 
-当前仓库未配置 CI；测试结果以你在本地运行 `npm test` 为准。
+当前仓库未配置 CI；测试结果以你在本地运行 `npm test` 为准。`localStorage` 防重账本的边界（同浏览器同 origin；无原子 CAS）见 §3.6。
 
 ## 8. 文件清单
 
 | 文件 | 说明 |
 | --- | --- |
-| [whc.user.js](../whc.user.js) | **要安装的最终单文件用户脚本**（v1.1.2，自包含） |
+| [whc.user.js](../whc.user.js) | **要安装的最终单文件用户脚本**（v1.3.0，自包含；本地提交账本 / 防重复） |
 | [README.md](../README.md) | 仓库首页：安装、更新、仓库用途 |
 | [CHANGELOG.md](../CHANGELOG.md) | 版本变更记录 |
 | [docs/whc.md](./whc.md) | 本说明：WHC 脚本的行为、权限、测试 |
@@ -240,16 +257,18 @@ npm run test:browser     # 可选：headless Chrome 本地 fixture 冒烟（macO
 | [test/ehentai.test.mjs](../test/ehentai.test.mjs) | 7 个 e-h 标准列表行绑定测试 |
 | [test/ehentai-thumbview.test.mjs](../test/ehentai-thumbview.test.mjs) | 7 个 e-h Thumbnail dm_t 缩略图视图测试 |
 | [test/wnacg-pages.test.mjs](../test/wnacg-pages.test.mjs) | 5 个 WNACG 分页 URL 测试（v1.1.2） |
+| [test/persistence.test.mjs](../test/persistence.test.mjs) | 17 个 localStorage 提交账本 / 防重复 / 跨刷新 / 跨 tab / 容错测试（v1.3.0） |
 | [test/fixtures/ehentai-gltc.html](../test/fixtures/ehentai-gltc.html) | 脱敏的 25 行 e-h 标准列表合成 fixture |
 | [test/fixtures/ehentai-thumbview.html](../test/fixtures/ehentai-thumbview.html) | 脱敏的 25 卡 e-h dm_t 合成 fixture |
 | [test/harness.mjs](../test/harness.mjs) | 最小假 DOM + GM_* mock，执行真实 userscript |
 | test/browser-*.mjs | 4 个可选 headless Chrome 本地 fixture 冒烟 |
 | [test/live-wnacg-readonly.mjs](../test/live-wnacg-readonly.mjs) | 可选匿名只读真实 WNACG 页面复核（GM mock，不提交） |
 
-## 9. v1.1.2 更新摘要（WNACG 分页 URL）
+## 9. v1.3.0 更新摘要（本地提交账本 / 防重复）
 
-- 主面板现在识别 `https://www.wnacg.com/photos-index-page-5-aid-414198.html` 及 `photos-slide-page-…` 分页浏览 URL，直接提交当前原 href（不剥离 page）。
-- 允许 `page-1..999999`（1–6 位、≥1）；`download-index` 没有分页形态。旧三种图库详情 URL 与 e-hentai 规则不变。
-- 同一 `aid` 的 base / slide / 不同 page 缩略图只保留一枚按钮，并按 `aid` 去重；按钮仍提交被选中锚点自身的 href。
-- 规范化/去重由 WHC 后端按同一 `aid` 处理；202 只表示已受理。
-- 新增 `test/wnacg-pages.test.mjs` 5 个单测，共 62 个单测通过。
+- 新增 `window.localStorage` 账本 key `whc.submissions.v1`，按目标身份记录 `pending` / `accepted` / `failed` / `unknown`：WNACG 用 `wnacg:<aid>`，e-hentai 用 `ehentai:<gid>`；不存入口 URL、入口令牌、e-h 路径 token 或完整 URL。
+- 在调用 `GM_xmlhttpRequest` 之前同步写入 `pending` claim；**任何发送后的结果（含 400/401/429/5xx 失败、超时、网络错误、未知结果）都会锁定该目标，不再自动或手动重发**。
+- 刷新页面或重新打开同 origin 页面仍保持锁定；同源其它标签页通过 `storage` 事件同步；既有的 WNACG 缩略图、e-h 行/缩略图按钮与主面板共享账本。
+- 仅在**同一浏览器、同一 origin、未清站点数据**时有效：`www.wnacg.com` / `wnacg.com` 与 `e-hentai.org` 各自一份；其它浏览器/设备/无痕模式或清除站点数据后不再识别。多标签页同时点击存在理论竞态（localStorage 无原子 CAS），后端幂等是最后防线。
+- `localStorage` 不可用时使用内存锁并在界面提示，刷新后可能丢失；未配置、取消 prompt、入口非法或未真正发送的请求不写账本。
+- 新增 `test/persistence.test.mjs` 17 个单测；测试总数 79，79 pass。

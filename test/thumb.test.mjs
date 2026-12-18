@@ -124,20 +124,29 @@ test('real WNACG listing structure: 20 image anchors get one button each, 20 tex
   assert.equal(o.data, 'url=' + encodeURIComponent(firstHref), 'the thumbnail href is posted UNCHANGED (query/fragment kept)');
   assert.deepEqual([...new URLSearchParams(o.data).keys()], ['url']);
   assert.equal(/\b(title|token|Authorization|cookie)\b/i.test(o.data), false);
-  assert.equal(button.disabled, true);
+  assert.equal(button.getAttribute('aria-disabled'), 'true', 'aria-disabled, not native disabled (guard must run)');
+  assert.equal(button.disabled, false);
   assert.equal(button.textContent, '提交中…');
   assert.equal(button.getAttribute('data-state'), 'pending');
   assert.match(h.statusText, /正在提交所选链接到 WHC/);
   h.respond(0, OK202('run-thumb-XYZ'));
   assert.equal(button.disabled, false);
+  assert.equal(button.getAttribute('aria-disabled'), 'true');
   assert.equal(button.textContent, '已受理');
-  assert.equal(button.getAttribute('data-state'), 'success');
+  assert.equal(button.getAttribute('data-state'), 'accepted');
   assert.match(h.statusText, /runId: run-thumb-XYZ/);
   assert.match(h.statusText, /已受理不代表下载成功/);
   assert.equal(h.thumbButtons()[1].textContent, '下载', 'other thumbnails keep their own state');
-  // Manual resubmission of the same thumbnail is allowed after the request settled.
+  // A settled submit is permanently locked: another click (and even a forced re-enable)
+  // must not POST again.
   button.click();
-  assert.equal(h.requestCount, 2);
+  assert.equal(h.requestCount, 1);
+  button.disabled = false; button.click();
+  assert.equal(h.requestCount, 1);
+  assert.equal(button.getAttribute('data-state'), 'accepted');
+  const saved = JSON.parse(h.storage.getItem('whc.submissions.v1')).records;
+  assert.equal(Object.keys(saved).length, 1);
+  assert.equal(saved[Object.keys(saved)[0]].status, 'accepted');
 });
 
 test('same gallery via image anchor + textual title anchor (and query/hash/index variants) collapses to one button', () => {
@@ -350,8 +359,8 @@ test('each thumbnail has independent in-flight state; one pending does not block
   const b = h.thumbButtons();
   b[0].click();
   assert.equal(h.requestCount, 1);
-  assert.equal(b[0].disabled, true);
-  assert.equal(b[1].disabled, false);
+  assert.equal(b[0].getAttribute('aria-disabled'), 'true');
+  assert.equal(b[1].getAttribute('aria-disabled'), null);
   b[1].click();
   assert.equal(h.requestCount, 2);
   assert.equal(b[0].getAttribute('data-state'), 'pending');
@@ -359,23 +368,23 @@ test('each thumbnail has independent in-flight state; one pending does not block
   assert.equal(new URLSearchParams(h.requests[0].opts.data).get('url'), anchors[0].href);
   assert.equal(new URLSearchParams(h.requests[1].opts.data).get('url'), anchors[1].href);
   // Even if something forcibly re-enables the button, the per-record guard blocks another request.
-  b[0].disabled = false;
   b[0].click();
   assert.equal(h.requestCount, 2);
   assert.equal(b[0].getAttribute('data-state'), 'pending');
   h.respond(0, OK202('run-A'));
-  assert.equal(b[0].getAttribute('data-state'), 'success');
-  assert.equal(b[0].disabled, false);
+  assert.equal(b[0].getAttribute('data-state'), 'accepted');
+  assert.equal(b[0].getAttribute('aria-disabled'), 'true');
   assert.equal(b[1].getAttribute('data-state'), 'pending', 'the other in-flight record keeps its state');
-  assert.equal(b[1].disabled, true);
+  assert.equal(b[1].getAttribute('aria-disabled'), 'true');
   h.respond(1, { status: 429, responseText: JSON.stringify({ ok: false, error_code: 'rate_limited', message: 'slow down' }) });
-  assert.equal(b[1].getAttribute('data-state'), 'error');
-  assert.equal(b[1].textContent, '重试');
-  assert.equal(b[1].disabled, false);
+  assert.equal(b[1].getAttribute('data-state'), 'failed');
+  assert.equal(b[1].textContent, '提交失败');
+  assert.equal(b[1].getAttribute('aria-disabled'), 'true');
   assert.match(h.statusText, /提交太频繁/);
   b[1].click();
-  assert.equal(h.requestCount, 3);
-  assert.equal(new URLSearchParams(h.lastRequest.opts.data).get('url'), anchors[1].href);
+  assert.equal(h.requestCount, 2, 'a failed submit stays locked; no retry');
+  b[0].click();
+  assert.equal(h.requestCount, 2, 'accepted submit stays locked too');
 });
 
 test('thumbnail response mapping: 202 runId, 401, non-JSON, timeout/error, and server text never parsed as HTML', () => {
@@ -385,33 +394,56 @@ test('thumbnail response mapping: 202 runId, 401, non-JSON, timeout/error, and s
   const b = h.thumbButtons()[0];
   b.click();
   h.respond(0, { status: 400, responseText: JSON.stringify({ ok: false, error: 'invalid_url', message: '<img src=x onerror=alert(1)> bad' }) });
-  assert.equal(b.getAttribute('data-state'), 'error');
-  assert.wait = undefined;
+  assert.equal(b.getAttribute('data-state'), 'failed');
   assert.match(h.statusText, /请求被拒绝（HTTP 400）/);
   assert.equal(h.dom.status.children.length, 0, 'server message is textContent, no injected nodes');
   assert.equal(h.statusText.includes('<img'), true, 'literal text is shown safely');
   b.click();
-  h.respond(1, { status: 401, responseText: JSON.stringify({ ok: false, error: 'unauthorized' }) });
-  assert.match(h.statusText, /令牌无效或已更新/);
-  assert.equal(h.statusText.includes(TEST_ENDPOINT_TOKEN), false);
-  b.click();
-  h.fire(2, 'timeout');
-  assert.equal(b.getAttribute('data-state'), 'warning');
-  assert.equal(b.textContent, '待确认');
-  assert.equal(b.disabled, false);
-  assert.match(h.statusText, /结果未知/);
-  assert.match(h.statusText, /可能已受理/);
-  assert.match(h.statusText, /不要重复提交/);
-  assert.equal(h.requestCount, 3, 'timeout never auto-retries');
-  b.click();
-  assert.equal(h.requestCount, 4, 'user may manually retry after timeout');
-  h.fire(3, 'error');
-  assert.equal(b.getAttribute('data-state'), 'warning');
-  b.click();
-  h.respond(4, { status: 202, responseText: '<html>not json</html>' });
-  assert.equal(b.getAttribute('data-state'), 'warning');
-  assert.doesNotMatch(h.statusText, /已提交到 Dagu/);
-  assert.match(h.statusText, /无法确认|无法解析/);
+  assert.equal(h.requestCount, 1, '400 remains locked -> no retry');
+
+  const h2 = createHarness({ ...preset(), href: PAGE });
+  addWnacgListing(h2, 1); afterMount(h2);
+  const b2 = h2.thumbButtons()[0];
+  b2.click();
+  h2.respond(0, { status: 401, responseText: JSON.stringify({ ok: false, error: 'unauthorized' }) });
+  assert.match(h2.statusText, /令牌无效或已更新/);
+  assert.equal(h2.statusText.includes(TEST_ENDPOINT_TOKEN), false);
+  assert.equal(b2.getAttribute('data-state'), 'failed');
+  b2.click(); assert.equal(h2.requestCount, 1);
+
+  const h3 = createHarness({ ...preset(), href: PAGE });
+  addWnacgListing(h3, 1); afterMount(h3);
+  const b3 = h3.thumbButtons()[0];
+  b3.click();
+  h3.fire(0, 'timeout');
+  assert.equal(b3.getAttribute('data-state'), 'unknown');
+  assert.equal(b3.textContent, '待确认');
+  assert.equal(b3.getAttribute('aria-disabled'), 'true');
+  assert.match(h3.statusText, /结果未知/);
+  assert.match(h3.statusText, /可能已受理/);
+  assert.match(h3.statusText, /不要重复提交/);
+  assert.equal(h3.requestCount, 1, 'timeout never auto-retries');
+  b3.click();
+  assert.equal(h3.requestCount, 1, 'timeout stays locked; no manual retry');
+
+  const h4 = createHarness({ ...preset(), href: PAGE });
+  addWnacgListing(h4, 1); afterMount(h4);
+  const b4 = h4.thumbButtons()[0];
+  b4.click();
+  h4.fire(0, 'error');
+  assert.equal(b4.getAttribute('data-state'), 'unknown');
+  assert.equal(h4.requestCount, 1);
+  b4.click(); assert.equal(h4.requestCount, 1);
+
+  const h5 = createHarness({ ...preset(), href: PAGE });
+  addWnacgListing(h5, 1); afterMount(h5);
+  const b5 = h5.thumbButtons()[0];
+  b5.click();
+  h5.respond(0, { status: 202, responseText: '<html>not json</html>' });
+  assert.equal(b5.getAttribute('data-state'), 'unknown');
+  assert.doesNotMatch(h5.statusText, /已提交到 Dagu/);
+  assert.match(h5.statusText, /无法确认|无法解析/);
+  assert.equal(h5.requestCount, 1);
 });
 
 test('unconfigured thumbnail click prompts then sends the chosen href; cancel/invalid/stored-invalid send nothing', () => {
@@ -486,11 +518,11 @@ test('double init is still a no-op for both overlay and panel; only observer/rAF
   const h = createHarness({ ...preset(), href: PAGE });
   addWnacgListing(h, 3); afterMount(h);
   const types = [...h.windowListenerTypes].sort();
-  assert.deepEqual(types, ['resize', 'scroll']);
+  assert.deepEqual(types, ['resize', 'scroll', 'storage']);
   h.runAgain();
   assert.equal(h.thumbButtons().length, 3);
   assert.equal(h.observerCount, 1);
-  assert.deepEqual([...h.windowListenerTypes].sort(), ['resize', 'scroll']);
+  assert.deepEqual([...h.windowListenerTypes].sort(), ['resize', 'scroll', 'storage']);
   assert.equal(h.doc.body.children.filter((n) => /^whc-userscript-/.test(n.id)).length, 1, 'only the legacy panel host is in body; overlay host is on documentElement');
   assert.equal(h.doc.documentElement.children.filter((n) => n.id === 'whc-userscript-thumbs-8e4b2d').length, 1);
 });

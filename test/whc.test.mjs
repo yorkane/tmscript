@@ -15,7 +15,7 @@ test('metadata: only the two known source sites are matched, no broad @match', (
     'https://e-hentai.org/*'
   ]);
   assert.match(SCRIPT_SOURCE, /^\/\/ @name\s+WHC 页面投递$/m);
-  assert.match(SCRIPT_SOURCE, /^\/\/ @version\s+1\.1\.2$/m);
+  assert.match(SCRIPT_SOURCE, /^\/\/ @version\s+1\.3\.0$/m);
   assert.match(SCRIPT_SOURCE, /^\/\/ @run-at\s+document-idle$/m);
   assert.match(SCRIPT_SOURCE, /^\/\/ @noframes$/m);
   assert.match(SCRIPT_SOURCE, /^\/\/ @connect\s+da\.c\.gatepro\.cn$/m);
@@ -26,7 +26,9 @@ test('metadata: only the two known source sites are matched, no broad @match', (
 
 test('source static scan: no embedded token, no page-data or network escape hatches', () => {
   assert.doesNotMatch(SCRIPT_SOURCE, /[a-f0-9]{32,}/i, 'no long hex token literal in the source');
-  assert.doesNotMatch(SCRIPT_SOURCE, /Authorization|Bearer\s|document\.cookie|localStorage|sessionStorage|window\.localStorage/i);
+  assert.doesNotMatch(SCRIPT_SOURCE, /Authorization|Bearer\s|document\.cookie|sessionStorage/i);
+  assert.match(SCRIPT_SOURCE, /var SUBMISSIONS_KEY = 'whc\.submissions\.v1';/);
+  assert.doesNotMatch(SCRIPT_SOURCE, /(?:get|set|remove)Item\((?!SUBMISSIONS_KEY)/, 'localStorage only touched under our own key');
   assert.doesNotMatch(SCRIPT_SOURCE, /\.innerHTML\b|outerHTML|insertAdjacentHTML|document\.write\b|eval\(|new Function/);
   assert.doesNotMatch(SCRIPT_SOURCE, /(?<!GM_)\bXMLHttpRequest\b|\bfetch\s*\(/);
   assert.doesNotMatch(SCRIPT_SOURCE, /GM_notification|GM_openInTab|chrome\.|browser\./);
@@ -48,7 +50,7 @@ test('initial load in supported page: UI appears, no network request, no auto-su
   assert.equal(h.requestCount, 0);
   assert.equal(h.dom.heading.textContent, 'WHC · 图库投递');
   assert.equal(h.dom.submit.textContent, '投递到 WHC');
-  assert.equal(h.dom.submit.disabled, false);
+  assert.equal(h.dom.submit.getAttribute('aria-disabled'), null);
   assert.equal(h.dom.note.textContent, '仅在你点击时发送当前页面 URL 或所选缩略图链接；不自动提交。');
   assert.equal(h.dom.status.getAttribute('role'), 'status');
   assert.equal(h.dom.status.getAttribute('aria-live'), 'polite');
@@ -90,7 +92,7 @@ test('successful submit: exact POST, single form field, current href round-trips
   assert.equal(typeof o.ontimeout, 'function');
   assert.equal(typeof o.onabort, 'function');
   // pending UI, request locked
-  assert.equal(h.dom.submit.disabled, true);
+  assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true');
   assert.equal(h.dom.submit.textContent, '正在提交…');
   assert.equal(h.statusKind, 'pending');
 });
@@ -102,7 +104,7 @@ test('e-hentai page accepted; had-button page can be submitted manually', () => 
   assert.equal(new URLSearchParams(h.lastRequest.opts.data).get('url'), EH);
 });
 
-test('202 JSON success shows runId, then unlocks; a manual second submit is allowed', () => {
+test('202 JSON success shows runId and stays locked (no duplicate submit)', () => {
   const h = createHarness({ ...preset(), href: WNACG });
   h.dom.submit.click();
   h.respond(0, { status: 202, responseText: JSON.stringify({ ok: true, status: 'queued', runId: '035XYZrun', message: 'queued' }) });
@@ -110,13 +112,20 @@ test('202 JSON success shows runId, then unlocks; a manual second submit is allo
   assert.match(h.dom.status.textContent, /已提交到 Dagu（HTTP 202，已受理）/);
   assert.match(h.dom.status.textContent, /runId: 035XYZrun/);
   assert.match(h.dom.status.textContent, /已受理不代表下载成功/);
-  assert.equal(h.dom.submit.disabled, false);
-  assert.equal(h.dom.submit.textContent, '投递到 WHC');
+  assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true');
+  assert.equal(h.dom.submit.textContent, '已受理（已锁定）');
+  assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true');
   assert.equal(h.requestCount, 1);
-  // no automatic retry loop after success
+  // no automatic retry loop after success; even a forced click stays locked
   assert.equal(h.requestCount, 1);
   h.dom.submit.click();
-  assert.equal(h.requestCount, 2, 'a new manual click re-submits');
+  assert.equal(h.requestCount, 1, 'a second click must not re-submit');
+  h.dom.submit.disabled = false; h.dom.submit.click();
+  assert.equal(h.requestCount, 1, 'the handler still blocks a forced click');
+  assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true', 'the ledger refreshes locked state again');
+  const ledger = JSON.parse(h.storage.getItem('whc.submissions.v1'));
+  assert.equal(ledger.records['wnacg:413137'].status, 'accepted');
+  assert.equal(ledger.records['wnacg:413137'].runId, '035XYZrun');
 });
 
 test('2xx ok:true without runId still reports accepted with runId 未返回', () => {
@@ -134,13 +143,21 @@ test('2xx ok:false is an error; non-JSON 2xx is unconfirmed (never called succes
   assert.equal(h.statusKind, 'error');
   assert.match(h.dom.status.textContent, /没有受理/);
   assert.match(h.dom.status.textContent, /服务端婉拒/);
-  assert.equal(h.dom.submit.disabled, false);
+  assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true', '2xx ok:false is locked');
+  assert.equal(h.dom.submit.textContent, '提交失败（已锁定）');
   h.dom.submit.click();
-  h.respond(1, { status: 202, responseText: '<html>gateway page</html>' });
-  assert.equal(h.statusKind, 'warning');
-  assert.match(h.dom.status.textContent, /无法确认/);
-  assert.match(h.dom.status.textContent, /结果未知，可能已受理/);
-  assert.doesNotMatch(h.dom.status.textContent, /已提交到 Dagu/);
+  assert.equal(h.requestCount, 1, 'failed submission is not retried');
+  assert.equal(h.statusKind, 'error');
+
+  const w = createHarness({ ...preset(), href: WNACG });
+  w.dom.submit.click();
+  w.respond(0, { status: 202, responseText: '<html>gateway page</html>' });
+  assert.equal(w.statusKind, 'warning');
+  assert.match(w.dom.status.textContent, /无法确认/);
+  assert.match(w.dom.status.textContent, /结果未知，可能已受理/);
+  assert.doesNotMatch(w.dom.status.textContent, /已提交到 Dagu/);
+  assert.equal(w.dom.submit.getAttribute('aria-disabled'), 'true', 'unconfirmed 2xx is locked as unknown');
+  assert.equal(w.dom.submit.textContent, '结果未知（已锁定）');
 });
 
 test('no duplicate request while one is in flight (button disabled and inFlight guard)', () => {
@@ -158,7 +175,8 @@ test('no duplicate request while one is in flight (button disabled and inFlight 
   h.respond(0, { status: 202, responseText: JSON.stringify({ ok: true, runId: 'r1' }) });
   assert.equal(h.requestCount, 1);
   h.dom.submit.click();
-  assert.equal(h.requestCount, 2, 'unlocked after the response');
+  assert.equal(h.requestCount, 1, 'stayed locked after the response');
+  assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true');
 });
 
 test('click reads location.href at click time (not the URL from init), including SPA/hash changes', () => {
@@ -277,7 +295,10 @@ test('3xx/4xx/5xx mapping: 401,400,405,413,415,429,502,503,504, unknown', () => 
     assert.equal(h.statusKind, 'error', 'status ' + status);
     assert.match(h.statusText, a, 'status ' + status);
     assert.match(h.statusText, b, 'status ' + status);
-    assert.equal(h.dom.submit.disabled, false, 're-enabled after failure: ' + status);
+    assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true', 'failure stays locked: ' + status);
+    assert.equal(h.dom.submit.textContent, '提交失败（已锁定）', 'failed label: ' + status);
+    h.dom.submit.click();
+    assert.equal(h.requestCount, 1, 'no retry after HTTP error: ' + status);
   }
 });
 
@@ -316,7 +337,7 @@ test('server response echoing the endpoint or token gets hidden from the status'
   assert.match(h.statusText, /\[已隐藏\]/);
 });
 
-test('timeout/network error/abort: no auto retry, "结果未知" warning, then unlocked for manual retry', () => {
+test('timeout/network error/abort: no auto retry, "结果未知" warning, stays locked', () => {
   for (const event of ['timeout', 'error', 'abort']) {
     const h = createHarness({ ...preset(), href: WNACG });
     h.dom.submit.click();
@@ -326,24 +347,31 @@ test('timeout/network error/abort: no auto retry, "结果未知" warning, then u
     assert.match(h.statusText, /结果未知/, event);
     assert.match(h.statusText, /可能已受理/, event);
     assert.match(h.statusText, /不要重复提交/, event);
-    assert.equal(h.dom.submit.disabled, false, event + ' unlocks');
+    assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true', event + ' stays locked');
+    assert.equal(h.dom.submit.textContent, '结果未知（已锁定）', event);
     assert.equal(h.requestCount, 1, event + ' does not auto-retry');
     h.dom.submit.click();
-    assert.equal(h.requestCount, 2, event + ' allows manual retry');
+    assert.equal(h.requestCount, 1, event + ' stays locked, no manual retry');
+    h.dom.submit.disabled = false; h.dom.submit.click();
+    assert.equal(h.requestCount, 1, event + ' handler guard blocks forced click');
+    assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true', event + ' ledger re-locks');
   }
 });
 
-test('GM_xmlhttpRequest synchronous throw: no hang, no false success, unlocked', () => {
+test('GM_xmlhttpRequest synchronous throw: no hang, no false success, stays locked as unknown', () => {
   const h = createHarness({ ...preset(), href: WNACG });
   h.setThrowOnRequest(true);
   h.dom.submit.click();
   assert.equal(h.requestCount, 0);
   assert.equal(h.statusKind, 'warning');
   assert.match(h.statusText, /结果未知/);
-  assert.equal(h.dom.submit.disabled, false);
+  assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true');
+  assert.equal(h.dom.submit.textContent, '结果未知（已锁定）');
   h.setThrowOnRequest(false);
   h.dom.submit.click();
-  assert.equal(h.requestCount, 1);
+  assert.equal(h.requestCount, 0);
+  h.dom.submit.disabled = false; h.dom.submit.click();
+  assert.equal(h.requestCount, 0);
 });
 
 test('delayed/duplicate callbacks do not double-finish or change state; late callback ignored', () => {
@@ -355,7 +383,7 @@ test('delayed/duplicate callbacks do not double-finish or change state; late cal
   h.respond(0, { status: 202, responseText: JSON.stringify({ ok: true, runId: 'late' }) });
   assert.equal(h.statusText, after, 'late onload ignored after settle');
   assert.equal(h.requestCount, 1);
-  assert.equal(h.dom.submit.disabled, false);
+  assert.equal(h.dom.submit.getAttribute('aria-disabled'), 'true');
 });
 
 test('unsupported page: no request; override button allows explicit submission to backend', () => {

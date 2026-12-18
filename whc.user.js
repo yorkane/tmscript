@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WHC 页面投递
 // @namespace    local.whc.userscript
-// @version      1.1.2
-// @description  手动把 WNACG / E-Hentai 当前页面或列表缩略图链接投递到本机 WHC 入口（Dagu），由后台排队下载入库。
+// @version      1.3.0
+// @description  手动把 WNACG / E-Hentai 当前页面或缩略图链接投递到本机 WHC 入口（Dagu）；本地记录并防止重复提交。
 // @match        https://www.wnacg.com/*
 // @match        https://wnacg.com/*
 // @match        https://e-hentai.org/*
@@ -29,6 +29,10 @@
   var HOST_ID = 'whc-userscript-root-3f7c9a';
   var PANEL_TITLE = 'WHC · 图库投递';
   var PROMPT_TEXT = '设置 WHC 投递地址\n\n请粘贴完整入口 URL（含令牌，形如 https://da.c.gatepro.cn/whc/…）。\n可从 /Users/kate/.whc-ingest-url 复制。\n该地址只保存在 Tampermonkey 的脚本存储中，不要分享给他人。';
+  var SUBMISSIONS_KEY = 'whc.submissions.v1';
+  var SUBMISSIONS_VERSION = 1;
+  var SUBMISSION_STATES = ['pending', 'accepted', 'failed', 'unknown'];
+  var STORAGE_WARNING = '注意：本浏览器无法写入本地记录（localStorage）。本次只在当前页面内存中锁定，刷新或关闭页面后记录可能丢失，请勿重复点击。';
 
   var CSS = [
     ':host {',
@@ -66,11 +70,11 @@
     '  border-radius: 7px; font: inherit; font-weight: 700; line-height: 1.4; cursor: pointer;',
     '}',
     '.submit { border: 1px solid #0f766e; background: #0f766e; color: #ffffff; font-size: 14px; }',
-    '.submit:hover:not(:disabled) { background: #115e59; border-color: #115e59; }',
-    '.submit:disabled { opacity: 0.7; cursor: progress; }',
+    '.submit:hover:not(:disabled):not([aria-disabled="true"]) { background: #115e59; border-color: #115e59; }',
+    '.submit:disabled, .submit[aria-disabled="true"] { opacity: 0.7; cursor: default; }',
     '.override { margin-top: 6px; border: 1px solid #cbd5e1; background: #f8fafc; color: #7c2d12; font-size: 12px; }',
-    '.override:hover:not(:disabled) { background: #fef3c7; }',
-    '.override:disabled { opacity: 0.6; cursor: progress; }',
+    '.override:hover:not(:disabled):not([aria-disabled="true"]) { background: #fef3c7; }',
+    '.override:disabled, .override[aria-disabled="true"] { opacity: 0.6; cursor: default; }',
     '.status {',
     '  margin-top: 8px; max-height: 156px; overflow-y: auto;',
     '  color: #475569; font-size: 12px; line-height: 1.5;',
@@ -113,12 +117,12 @@
     '  cursor: pointer; pointer-events: auto !important;',
     '  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; overflow: hidden;',
     '}',
-    '.thumb-button:hover:not(:disabled) { background: #115e59; border-color: #115e59; }',
-    '.thumb-button:disabled { opacity: 0.82; cursor: progress; }',
+    '.thumb-button:hover:not(:disabled):not([aria-disabled="true"]) { background: #115e59; border-color: #115e59; }',
+    '.thumb-button:disabled, .thumb-button[aria-disabled="true"] { opacity: 0.82; cursor: default; }',
     '.thumb-button[data-state="pending"] { background: #1d4ed8; border-color: #1d4ed8; }',
-    '.thumb-button[data-state="success"] { background: #166534; border-color: #166534; }',
-    '.thumb-button[data-state="error"] { background: #b91c1c; border-color: #b91c1c; }',
-    '.thumb-button[data-state="warning"] { background: #92400e; border-color: #92400e; }',
+    '.thumb-button[data-state="accepted"] { background: #166534; border-color: #166534; }',
+    '.thumb-button[data-state="failed"] { background: #b91c1c; border-color: #b91c1c; }',
+    '.thumb-button[data-state="unknown"], .thumb-button[data-state="stale"] { background: #92400e; border-color: #92400e; }',
     '.thumb-button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }',
     '.thumb-button[hidden] { display: none !important; }',
     '@media (prefers-reduced-motion: reduce) { .thumb-button { transition: none !important; animation: none !important; } }'
@@ -186,6 +190,203 @@
     if (!m) return null;
     if (m[1] === '.' || m[1] === '..') return null;
     return ENDPOINT_BASE + m[1];
+  }
+
+  // ---------- Local submission records (window.localStorage, per origin) ----------
+  //
+  // One record per GALLERY TARGET, not per page, URL variant or button:
+  //   wnacg:<albumId>   (index/slide/page variants collapse to the same id)
+  //   ehentai:<gid>     (gid only: the gallery token is never stored)
+  // Other explicitly overridden URLs use a one-way 64-bit text hash.
+  // A record holds only: status, timestamps, an optional runId and a short
+  // code. It never holds the WHC endpoint/token, a submitted URL or headers.
+  // localStorage is per origin and is NOT a lock across browsers/devices;
+  // the backend's idempotency check remains the final guard.
+  //
+  // Any request that was really sent stays locked forever (until the user
+  // clears this site's data): pending -> accepted | failed | unknown, and no
+  // state ever allows another automatic or manual POST for the same target.
+  var activeSubmissions = new Set(); // identities with a GM request in flight now
+  var submissionMemory = Object.create(null);
+  var storageBroken = false;
+
+  function hashText(text) {
+    var h1 = 0x811c9dc5;
+    var h2 = 0x9e3779b9;
+    for (var i = 0; i < text.length; i++) {
+      var c = text.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= c + ((i & 255) << 1);
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return ('00000000' + (h1 >>> 0).toString(16)).slice(-8) +
+      ('00000000' + (h2 >>> 0).toString(16)).slice(-8);
+  }
+
+  // Status + timestamps + optional runId/code only. Unknown fields are dropped.
+  function sanitizeStoredRecord(rec) {
+    var out = { status: rec.status, at: rec.at };
+    if (typeof rec.updatedAt === 'number' && isFinite(rec.updatedAt)) out.updatedAt = rec.updatedAt;
+    if (typeof rec.runId === 'string' && rec.runId.length > 0 && rec.runId.length <= 120) out.runId = rec.runId;
+    if (typeof rec.code === 'string' && /^[a-z0-9_.-]{1,40}$/.test(rec.code)) out.code = rec.code;
+    return out;
+  }
+
+  function validStoredRecord(rec) {
+    return !!rec && typeof rec === 'object' && SUBMISSION_STATES.indexOf(rec.status) !== -1 &&
+      typeof rec.at === 'number' && isFinite(rec.at);
+  }
+
+  // Read the whole ledger. Malformed JSON / wrong schema is treated as an
+  // empty view (a later claim safely replaces it). A thrown storage access
+  // returns ok:false so callers can fail closed in memory and warn the user.
+  function readLedger() {
+    try {
+      var storage = window.localStorage;
+      if (!storage || typeof storage.getItem !== 'function') return { ok: false, records: {} };
+      var raw = storage.getItem(SUBMISSIONS_KEY);
+      if (raw === null || raw === undefined || raw === '') return { ok: true, records: {} };
+      var parsed;
+      try { parsed = JSON.parse(raw); } catch (e) { return { ok: true, records: {} }; }
+      if (!parsed || typeof parsed !== 'object' || parsed.v !== SUBMISSIONS_VERSION ||
+        !parsed.records || typeof parsed.records !== 'object' || Array.isArray(parsed.records)) {
+        return { ok: true, records: {} };
+      }
+      var records = {};
+      for (var k in parsed.records) {
+        if (Object.prototype.hasOwnProperty.call(parsed.records, k) && validStoredRecord(parsed.records[k])) {
+          records[k] = sanitizeStoredRecord(parsed.records[k]);
+        }
+      }
+      return { ok: true, records: records };
+    } catch (e) {
+      return { ok: false, records: {} };
+    }
+  }
+
+  function writeLedger(records) {
+    try {
+      var storage = window.localStorage;
+      if (!storage || typeof storage.setItem !== 'function') return false;
+      storage.setItem(SUBMISSIONS_KEY, JSON.stringify({ v: SUBMISSIONS_VERSION, records: records }));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // Local ledger identity: numeric gallery id only, never the URL or token.
+  // Unknown pages can still be submitted through the explicit override; for
+  // those only a one-way hash of the current URL is recorded.
+  function submissionIdentityForHref(href) {
+    var key = targetKey(href);
+    if (key) {
+      if (key.indexOf('wnacg:') === 0) return key;
+      if (key.indexOf('ehentai:') === 0) return 'ehentai:' + key.slice(8).split('/')[0];
+    }
+    if (!isWebUrl(href)) return null;
+    return 'url:' + hashText(String(href));
+  }
+
+  function loadLedgerFromStorage() {
+    var snap = readLedger();
+    if (!snap.ok) { storageBroken = true; return false; }
+    var wasBroken = storageBroken;
+    var next = Object.create(null);
+    for (var k in snap.records) next[k] = sanitizeStoredRecord(snap.records[k]);
+    // If the most recent write failed (quota / disabled storage), keep this
+    // tab's in-memory claims rather than letting a later read unlock them.
+    if (wasBroken) {
+      for (var m in submissionMemory) {
+        if (Object.prototype.hasOwnProperty.call(submissionMemory, m)) next[m] = submissionMemory[m];
+      }
+    }
+    // A request still in flight in THIS tab stays locked even if the write
+    // above failed (memory-only claim, fail closed).
+    activeSubmissions.forEach(function (id) {
+      if (submissionMemory[id]) next[id] = submissionMemory[id];
+    });
+    submissionMemory = next;
+    storageBroken = wasBroken;
+    return true;
+  }
+
+  function persistSubmission(identity, rec) {
+    submissionMemory[identity] = rec;
+    var snap = readLedger();
+    if (!snap.ok) { storageBroken = true; return false; }
+    var wasBroken = storageBroken;
+    var next = {};
+    for (var k in snap.records) next[k] = snap.records[k];
+    // If a previous write failed, this tab's memory-only records must be
+    // merged back when storage works again (same rule as loadLedgerFromStorage).
+    if (wasBroken) {
+      for (var m in submissionMemory) {
+        if (Object.prototype.hasOwnProperty.call(submissionMemory, m)) {
+          next[m] = sanitizeStoredRecord(submissionMemory[m]);
+        }
+      }
+    }
+    next[identity] = sanitizeStoredRecord(rec);
+    var ok = writeLedger(next);
+    storageBroken = !ok;
+    return ok;
+  }
+
+  // Synchronous check-and-set right before the request. It re-reads storage
+  // first so a claim written by another tab is respected. localStorage has
+  // no atomic CAS, so this is best effort; the backend remains the authority.
+  function claimSubmission(identity) {
+    var snap = readLedger();
+    if (snap.ok) {
+      var fresh = snap.records[identity];
+      if (fresh && validStoredRecord(fresh)) {
+        submissionMemory[identity] = sanitizeStoredRecord(fresh);
+        return { claimed: false, record: submissionMemory[identity], persisted: true };
+      }
+    } else {
+      storageBroken = true;
+    }
+    if (submissionMemory[identity]) {
+      return { claimed: false, record: submissionMemory[identity], persisted: false };
+    }
+    var now = Date.now();
+    var rec = { status: 'pending', at: now, updatedAt: now };
+    var persisted = persistSubmission(identity, rec);
+    return { claimed: true, record: rec, persisted: persisted };
+  }
+
+  // Map a classified response to the durable local state. success=accepted,
+  // error=failed, warning/unconfirmed=unknown. All remain locked.
+  function saveOutcome(identity, outcome) {
+    var prev = submissionMemory[identity] || {};
+    var status = outcome.kind === 'success' ? 'accepted' : (outcome.kind === 'error' ? 'failed' : 'unknown');
+    var rec = { status: status, at: prev.at || Date.now(), updatedAt: Date.now() };
+    if (outcome.runId) rec.runId = cleanText(outcome.runId, 120);
+    if (outcome.code) rec.code = String(outcome.code).slice(0, 40);
+    persistSubmission(identity, rec);
+    return rec;
+  }
+
+  function ledgerMessageKind(status) {
+    return status === 'accepted' ? 'success' : (status === 'failed' ? 'error' : 'warning');
+  }
+
+  function describeSubmission(identity, record) {
+    if (!record) return '';
+    var runLine = record.runId ? '\nrunId: ' + record.runId : '';
+    if (record.status === 'accepted') {
+      return '此链接已提交并受理（已锁定，不会重复提交）。\n已受理不代表下载成功；可凭 runId 在 Dagu 查看。' + runLine;
+    }
+    if (record.status === 'failed') {
+      return '此链接此前已提交但未受理（已锁定，不会再次发送请求）。\n失败状态同样锁定以避免重复提交；如确认要重新尝试，可清除本站点数据后刷新页面。' + runLine;
+    }
+    if (record.status === 'unknown') {
+      return '此链接此前已提交，结果未知（可能已受理）；已锁定，不会再次发送请求。\n请勿重复提交；可稍后在 Dagu 查看。' + runLine;
+    }
+    if (activeSubmissions.has(identity)) return '正在提交到 WHC…';
+    return '此链接已提交，等待确认（已锁定，不会重复提交）。\n上次页面刷新或关闭前未收到结果，后台可能已受理，请勿重复提交。' + runLine;
   }
 
   // ---------- Response handling (all server text is untrusted text) ----------
@@ -262,27 +463,29 @@
           '已提交到 Dagu（HTTP ' + status + '，已受理）。',
           '后台会继续校验和处理；已受理不代表下载成功，也不保证页面一定受支持。',
           runId ? 'runId: ' + runId : 'runId: 未返回',
-          '可凭 runId 在 Dagu 查看；需要时可手动再次点击投递。'
+          '可凭 runId 在 Dagu 查看；此链接已记录，不会重复提交。'
         ];
-        return { kind: 'success', text: redactSecrets(lines.join('\n'), endpoint) };
+        return { kind: 'success', text: redactSecrets(lines.join('\n'), endpoint), runId: runId };
       }
       if (parsed && parsed.ok === false) {
         var d = serverDetail(parsed);
         return {
           kind: 'error',
+          code: 'rejected',
           text: redactSecrets('入口没有受理这次投递（HTTP ' + status + '）。' + (d ? '服务端说明：' + d : '服务器返回 ok:false。'), endpoint)
         };
       }
       return {
         kind: 'warning',
+        code: 'unconfirmed',
         text: '入口响应无法确认（HTTP ' + status + '）：没有得到预期的 JSON 成功结果。结果未知，可能已受理；请先不要重复提交，稍后再试。'
       };
     }
 
     if (status === 0) {
-      return { kind: 'warning', text: '没有收到入口的 HTTP 响应，结果未知：可能已受理。请先不要重复提交，稍后再试。' };
+      return { kind: 'warning', code: 'no_response', text: '没有收到入口的 HTTP 响应，结果未知：可能已受理。请先不要重复提交，稍后再试。' };
     }
-    return { kind: 'error', text: redactSecrets(httpErrorText(status, parsed), endpoint) };
+    return { kind: 'error', code: 'http_' + status, text: redactSecrets(httpErrorText(status, parsed), endpoint) };
   }
 
   // ---------- UI (closed shadow root; only our own nodes are touched) ----------
@@ -294,7 +497,8 @@
   var overrideButton;
   var statusEl;
   var collapseButton;
-  var inFlight = false;
+  var mainIdentity = null;
+  var mainRecord = null;
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -467,42 +671,114 @@
   }
 
   // ---------- Submission (manual only: no timers, no retries, no polling) ----------
+  //
+  // All entry points (bottom panel, override button, thumbnail buttons) use
+  // the same ledger identity and the same rule: claim synchronously BEFORE
+  // calling GM_xmlhttpRequest, then never allow another POST for that target.
 
-  function beginSubmit(href, endpoint) {
-    var body;
-    try {
-      body = new URLSearchParams({ url: href }).toString();
-    } catch (e) {
-      setStatus('无法构造提交内容，未发送请求。', 'error');
-      return;
-    }
+  var MAIN_LABELS = {
+    idle: '投递到 WHC',
+    pending: '正在提交…',
+    stale: '等待确认（已锁定）',
+    accepted: '已受理（已锁定）',
+    failed: '提交失败（已锁定）',
+    unknown: '结果未知（已锁定）'
+  };
 
-    inFlight = true;
+  function lockSummary(status) {
+    if (status === 'accepted') return '已受理（已锁定，不会重复提交）。';
+    if (status === 'failed') return '已失败（已锁定，不会重试）。';
+    if (status === 'unknown') return '结果未知（已锁定，不会自动重试）。';
+    return '已提交，等待确认（已锁定，不会重复提交）。';
+  }
+
+  function mainStateFor(record) {
+    if (!record) return 'idle';
+    if (record.status !== 'pending') return record.status;
+    return activeSubmissions.has(mainIdentity) ? 'pending' : 'stale';
+  }
+
+  function setAriaDisabled(button, locked) {
+    if (locked) button.setAttribute('aria-disabled', 'true');
+    else button.removeAttribute('aria-disabled');
+  }
+
+  // Reflects the ledger record for the CURRENT location on both panel buttons.
+  // The main button keeps its click handler installed in every state and is
+  // additionally guarded in the handler (disabled is only a visual aid here).
+  function refreshMainView() {
+    mainRecord = mainIdentity ? (submissionMemory[mainIdentity] || null) : null;
+    var state = mainStateFor(mainRecord);
+    var label = MAIN_LABELS[state] || MAIN_LABELS.idle;
+    mainButton.textContent = label;
+    var locked = state !== 'idle';
+    // aria-disabled only: a native disabled button would swallow clicks and
+    // keep a stale lock after an SPA URL change. The click handler always
+    // re-reads location.href and the ledger before deciding anything.
+    mainButton.disabled = false;
+    setAriaDisabled(mainButton, locked);
+    mainButton.setAttribute('aria-label', label);
+    mainButton.title = state === 'idle' ? '提交当前页面 URL 到 WHC（由 Dagu 后台下载入库）' :
+      '此页面已记录并锁定，不会重复提交';
+    overrideButton.textContent = locked ? '当前页已提交（已锁定）' : '仍要提交当前页';
+    overrideButton.disabled = false;
+    setAriaDisabled(overrideButton, locked);
+    return state;
+  }
+
+  function refreshAllSubmissionViews() {
+    refreshMainView();
+    thumbRecords.forEach(function (record) { applyThumbButton(record); });
+  }
+
+  function showLockedSubmission(identity, prefix) {
+    var rec = submissionMemory[identity];
+    var text = describeSubmission(identity, rec);
+    var kind = rec ? ledgerMessageKind(rec.status) : 'info';
+    if (rec && rec.status === 'pending' && activeSubmissions.has(identity)) kind = 'pending';
+    var extra = storageBroken ? '\n' + STORAGE_WARNING : '';
+    setStatus((prefix || '') + text + extra, kind);
+  }
+
+  // A click always re-reads localStorage first, so a claim from another tab
+  // (which has not reached us by a storage event yet) is still respected.
+  function loadLedgerForClick() {
+    loadLedgerFromStorage();
+    refreshMainView();
+  }
+
+  // Fires the one allowed request for an identity that was just claimed
+  // synchronously. On every possible outcome the record is updated under
+  // the same identity and remains locked.
+  function fireTrackedSubmission(identity, href, endpoint, body, options) {
+    options = options || {};
+    activeSubmissions.add(identity);
+    refreshAllSubmissionViews();
+    setStatus(options.thumb ? '正在提交所选链接到 WHC…' : '正在提交到 WHC…', 'pending');
     var settled = false;
-    mainButton.disabled = true;
-    overrideButton.disabled = true;
-    mainButton.textContent = '正在提交…';
-    setStatus('正在提交到 WHC…', 'pending');
 
-    var finish = function (kind, message) {
+    function finish(outcome) {
       if (settled) return;
       settled = true;
-      inFlight = false;
-      mainButton.disabled = false;
-      overrideButton.disabled = false;
-      mainButton.textContent = '投递到 WHC';
-      setStatus(message, kind);
-    };
+      activeSubmissions.delete(identity);
+      var saved = saveOutcome(identity, outcome);
+      var text = (options.thumb ? '所选链接：' : '') + outcome.text + '\n本地记录：' + lockSummary(saved.status);
+      if (storageBroken) text += '\n' + STORAGE_WARNING;
+      refreshAllSubmissionViews();
+      setStatus(text, ledgerMessageKind(saved.status));
+      if (options.thumb && options.record && !options.record.anchor) {
+        var rec = options.record;
+        if (rec.button.parentNode === thumbLayer) thumbLayer.removeChild(rec.button);
+        if (thumbRecords.get(rec.key) === rec) thumbRecords.delete(rec.key);
+      }
+    }
 
     var onLoad = function (res) {
       if (settled) return;
       var outcome;
-      try {
-        outcome = classifyResponse(res, endpoint);
-      } catch (e) {
-        outcome = { kind: 'warning', text: '无法解析入口响应，结果未知：可能已受理。请先不要重复提交，稍后再试。' };
-      }
-      finish(outcome.kind, outcome.text);
+      try { outcome = classifyResponse(res, endpoint); }
+      catch (e) { outcome = { kind: 'warning', code: 'unconfirmed', text: '无法解析入口响应，结果未知：可能已受理。请先不要重复提交，稍后再试。' }; }
+      finish(outcome);
     };
 
     try {
@@ -514,32 +790,58 @@
         timeout: REQUEST_TIMEOUT_MS,
         anonymous: true,
         onload: onLoad,
-        onerror: function () {
-          finish('warning', '网络错误，结果未知：可能已受理。请先不要重复提交，稍后再试。');
-        },
-        ontimeout: function () {
-          finish('warning', '请求超时，结果未知：可能已受理。请先不要重复提交，稍后再试。');
-        },
-        onabort: function () {
-          finish('warning', '请求已中止，结果未知：可能已受理。请先不要重复提交，稍后再试。');
-        }
+        onerror: function () { finish({ kind: 'warning', code: 'network_error', text: '网络错误，结果未知：可能已受理。请先不要重复提交，稍后再试。' }); },
+        ontimeout: function () { finish({ kind: 'warning', code: 'timeout', text: '请求超时，结果未知：可能已受理。请先不要重复提交，稍后再试。' }); },
+        onabort: function () { finish({ kind: 'warning', code: 'aborted', text: '请求已中止，结果未知：可能已受理。请先不要重复提交，稍后再试。' }); }
       });
     } catch (e) {
-      finish('warning', '无法发出请求，结果未知：可能已受理。请先不要重复提交，稍后再试。');
+      finish({ kind: 'warning', code: 'request_throw', text: '无法发出请求，结果未知：可能已受理。请先不要重复提交，稍后再试。' });
     }
   }
 
-  function submitCurrent(href) {
+  // Common claim -> send path for the panel and override buttons. Returns
+  // true only when a request was actually issued.
+  function submitTarget(identity, href, fromOverride) {
+    if (!identity) {
+      setStatus('当前页面没有可记录的投递目标，未发送请求。', 'error');
+      return false;
+    }
+    if (submissionMemory[identity]) {
+      refreshAllSubmissionViews();
+      showLockedSubmission(identity);
+      return false;
+    }
     var endpoint = getEndpointForSubmit();
-    if (!endpoint) return;
-    beginSubmit(href, endpoint);
+    if (!endpoint) return false; // prompt cancelled / invalid: no claim, no request
+    var body;
+    try {
+      body = new URLSearchParams({ url: href }).toString();
+    } catch (e) {
+      setStatus('无法构造提交内容，未发送请求。', 'error');
+      return false;
+    }
+    var claim = claimSubmission(identity);
+    if (!claim.claimed) {
+      refreshAllSubmissionViews();
+      showLockedSubmission(identity);
+      return false;
+    }
+    fireTrackedSubmission(identity, href, endpoint, body, {});
+    return true;
   }
 
   function onMainClick() {
-    if (inFlight) return;
     var href = String(location.href);
     if (!isWebUrl(href)) {
       setStatus('当前页面不是普通 HTTP(S) 地址（或带有登录信息），无法投递。', 'error');
+      return;
+    }
+    loadLedgerForClick();
+    var identity = submissionIdentityForHref(href);
+    mainIdentity = identity;
+    refreshMainView();
+    if (identity && submissionMemory[identity]) {
+      showLockedSubmission(identity);
       return;
     }
     if (!classifySource(href)) {
@@ -548,17 +850,34 @@
       return;
     }
     overrideButton.hidden = true;
-    submitCurrent(href);
+    submitTarget(identity, href, false);
   }
 
   function onOverrideClick() {
-    if (inFlight) return;
     var href = String(location.href);
     if (!isWebUrl(href)) {
       setStatus('当前页面不是普通 HTTP(S) 地址（或带有登录信息），无法投递。', 'error');
       return;
     }
-    submitCurrent(href);
+    loadLedgerForClick();
+    var identity = submissionIdentityForHref(href);
+    mainIdentity = identity;
+    refreshMainView();
+    if (identity && submissionMemory[identity]) {
+      showLockedSubmission(identity);
+      return;
+    }
+    submitTarget(identity, href, true);
+  }
+
+  // Ledger changes made by another tab (same origin only) arrive here.
+  function onStorageEvent(event) {
+    if (event && typeof event.key === 'string' && event.key !== SUBMISSIONS_KEY) return;
+    loadLedgerFromStorage();
+    refreshAllSubmissionViews();
+    if (mainIdentity && submissionMemory[mainIdentity] && !activeSubmissions.has(mainIdentity)) {
+      showLockedSubmission(mainIdentity);
+    }
   }
 
   // ---------- Per-thumbnail buttons (closed shadow overlay, manual only) ----------
@@ -578,7 +897,7 @@
   var THUMB_BUTTON_WIDTH = 72;
   var THUMB_BUTTON_HEIGHT = 30;
   var THUMB_LABELS = {
-    idle: '下载', pending: '提交中…', success: '已受理', error: '重试', warning: '待确认'
+    idle: '下载', pending: '提交中…', stale: '等待确认', accepted: '已受理', failed: '提交失败', unknown: '待确认'
   };
 
   var thumbHost = null;
@@ -767,26 +1086,35 @@
   }
 
   function applyThumbButton(record) {
-    var state = record.pending ? 'pending' : record.state;
+    var identity = submissionIdentityForHref(record.href);
+    var rec = identity ? submissionMemory[identity] : null;
+    var state = 'idle';
+    if (rec) {
+      if (rec.status !== 'pending') state = rec.status;
+      else state = activeSubmissions.has(identity) ? 'pending' : 'stale';
+    }
     var label = THUMB_LABELS[state] || THUMB_LABELS.idle;
     record.button.textContent = label;
     record.button.setAttribute('data-state', state);
-    record.button.disabled = !!record.pending;
+    var locked = state !== 'idle';
+    record.button.disabled = false;
+    if (locked) record.button.setAttribute('aria-disabled', 'true');
+    else record.button.removeAttribute('aria-disabled');
     record.button.setAttribute('aria-label', label + '：投递此链接到 WHC');
     var tip;
     if (state === 'idle') tip = '提交此缩略图链接到 WHC（由 Dagu 后台下载入库）';
     else if (state === 'pending') tip = '正在提交此链接到 WHC…';
-    else if (state === 'success') tip = '已提交到 Dagu 并受理（不代表下载完成）；可再次点击手动重提';
-    else if (state === 'warning') tip = '提交结果未知，可能已受理；请先不要重复提交，稍后可手动重试';
-    else tip = '提交失败或未受理；点击可手动重试';
+    else if (state === 'accepted') tip = '已提交到 Dagu 并受理（不代表下载完成）；已锁定，不会重复提交';
+    else if (state === 'failed') tip = '此前提交失败或未受理；已锁定，不会再次发送请求';
+    else if (state === 'unknown') tip = '提交结果未知，可能已受理；已锁定，请勿重复提交';
+    else tip = '上次提交尚未收到最终结果（可能已受理）；已锁定，请勿重复提交';
     record.button.title = tip;
   }
 
   function createThumbRecord(key, candidate) {
     var record = {
       key: key, button: null, anchor: candidate.anchor, layer: candidate.layer, href: candidate.href,
-      place: candidate.place || 'bottom',
-      state: 'idle', pending: false, detail: ''
+      place: candidate.place || 'bottom'
     };
     thumbRecords.set(key, record);
     buildThumbButton(record);
@@ -801,14 +1129,15 @@
       record.layer = candidate.layer;
       record.href = candidate.href;
       record.place = candidate.place || 'bottom';
-      if (!record.pending) applyThumbButton(record);
+      applyThumbButton(record);
     });
     thumbRecords.forEach(function (record, key) {
       if (candidates.has(key)) return;
       record.anchor = null;
       record.layer = null;
       record.button.hidden = true;
-      if (!record.pending) {
+      var recIdentity = submissionIdentityForHref(record.href);
+      if (!recIdentity || !activeSubmissions.has(recIdentity)) {
         if (record.button.parentNode === thumbLayer) thumbLayer.removeChild(record.button);
         thumbRecords.delete(key);
       }
@@ -922,36 +1251,24 @@
     queueThumbRaf();
   }
 
-  function startThumbCard(record) {
-    record.pending = true;
-    record.state = 'pending';
-    record.detail = '';
-    applyThumbButton(record);
-  }
-
-  function finishThumbCard(record, kind, message) {
-    record.pending = false;
-    record.state = kind;
-    record.detail = message;
-    applyThumbButton(record);
-    setStatus('所选链接：' + message, kind);
-    if (!record.anchor) {
-      if (record.button.parentNode === thumbLayer) thumbLayer.removeChild(record.button);
-      if (thumbRecords.get(record.key) === record) thumbRecords.delete(record.key);
-    }
-  }
-
   function beginThumbSubmit(record) {
     var anchor = record.anchor;
     if (!anchor) return;
     var href = anchor.href;
-    if (!classifySource(href)) {
+    if (typeof href !== 'string' || !classifySource(href) || !submissionIdentityForHref(href)) {
       setStatus('所选链接已不再是当前支持的投递目标，未发送请求。', 'error');
       scheduleThumbScan();
       return;
     }
+    var identity = submissionIdentityForHref(href);
+    loadLedgerFromStorage();
+    refreshAllSubmissionViews();
+    if (submissionMemory[identity]) {
+      showLockedSubmission(identity, '所选链接：');
+      return;
+    }
     var endpoint = getEndpointForSubmit();
-    if (!endpoint) return;
+    if (!endpoint) return; // prompt cancelled / invalid: no claim, no request
     var body;
     try {
       body = new URLSearchParams({ url: href }).toString();
@@ -959,47 +1276,32 @@
       setStatus('无法构造提交内容，未发送请求。', 'error');
       return;
     }
-
-    startThumbCard(record);
-    setStatus('正在提交所选链接到 WHC…', 'pending');
-    var settled = false;
-    var finish = function (kind, message) {
-      if (settled) return;
-      settled = true;
-      finishThumbCard(record, kind, message);
-    };
-    try {
-      GM_xmlhttpRequest({
-        method: 'POST',
-        url: endpoint,
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-        data: body,
-        timeout: REQUEST_TIMEOUT_MS,
-        anonymous: true,
-        onload: function (res) {
-          if (settled) return;
-          var outcome;
-          try { outcome = classifyResponse(res, endpoint); }
-          catch (e) { outcome = { kind: 'warning', text: '无法解析入口响应，结果未知：可能已受理。请先不要重复提交，稍后再试。' }; }
-          finish(outcome.kind, outcome.text);
-        },
-        onerror: function () { finish('warning', '网络错误，结果未知：可能已受理。请先不要重复提交，稍后再试。'); },
-        ontimeout: function () { finish('warning', '请求超时，结果未知：可能已受理。请先不要重复提交，稍后再试。'); },
-        onabort: function () { finish('warning', '请求已中止，结果未知：可能已受理。请先不要重复提交，稍后再试。'); }
-      });
-    } catch (e) {
-      finish('warning', '无法发出请求，结果未知：可能已受理。请先不要重复提交，稍后再试。');
+    var claim = claimSubmission(identity);
+    if (!claim.claimed) {
+      refreshAllSubmissionViews();
+      showLockedSubmission(identity, '所选链接：');
+      return;
     }
+    fireTrackedSubmission(identity, href, endpoint, body, { thumb: true, record: record });
   }
 
   function onThumbClick(event, record) {
     // The button lives in our own closed shadow overlay, NOT inside the site
     // anchor. Stop the event before any site handler so the thumbnail link
-    // never navigates; only the explicit GM POST below happens.
+    // never navigates; only the explicit GM POST below happens. This handler
+    // stays installed on locked buttons: the ledger guard still blocks a
+    // duplicate POST even if a click is dispatched to it.
     event.preventDefault();
     event.stopPropagation();
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
-    if (record.pending) return;
+    if (!record || !record.anchor) return;
+    loadLedgerFromStorage();
+    refreshAllSubmissionViews();
+    var identity = submissionIdentityForHref(record.anchor.href);
+    if (identity && submissionMemory[identity]) {
+      showLockedSubmission(identity, '所选链接：');
+      return;
+    }
     beginThumbSubmit(record);
   }
 
@@ -1018,6 +1320,7 @@
     if (window.addEventListener) {
       window.addEventListener('scroll', scheduleThumbPositions, { capture: true, passive: true });
       window.addEventListener('resize', scheduleThumbPositions);
+      window.addEventListener('storage', onStorageEvent);
     }
     if (typeof MutationObserver === 'function') {
       try {
@@ -1037,6 +1340,9 @@
 
     initThumbnailButtons();
 
+    loadLedgerFromStorage();
+    mainIdentity = submissionIdentityForHref(String(location.href));
+    refreshAllSubmissionViews();
 
     try { GM_registerMenuCommand('设置 WHC 投递地址', onMenuSet); } catch (e) {}
     try { GM_registerMenuCommand('清除 WHC 投递地址', onMenuClear); } catch (e) {}
@@ -1051,6 +1357,7 @@
     } else {
       setStatus('无法读取入口地址设置，请检查 Tampermonkey 设置。', 'error');
     }
+    if (mainIdentity && submissionMemory[mainIdentity]) showLockedSubmission(mainIdentity);
   }
 
   init();
