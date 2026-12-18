@@ -15,7 +15,7 @@ test('metadata: only the two known source sites are matched, no broad @match', (
     'https://e-hentai.org/*'
   ]);
   assert.match(SCRIPT_SOURCE, /^\/\/ @name\s+WHC 页面投递$/m);
-  assert.match(SCRIPT_SOURCE, /^\/\/ @version\s+1\.1\.1$/m);
+  assert.match(SCRIPT_SOURCE, /^\/\/ @version\s+1\.1\.2$/m);
   assert.match(SCRIPT_SOURCE, /^\/\/ @run-at\s+document-idle$/m);
   assert.match(SCRIPT_SOURCE, /^\/\/ @noframes$/m);
   assert.match(SCRIPT_SOURCE, /^\/\/ @connect\s+da\.c\.gatepro\.cn$/m);

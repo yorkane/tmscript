@@ -219,7 +219,7 @@ test('e-h row buttons keep normal title links navigable and use an unchanged abs
 
 test('static: e-h row path never reads visible text or removes hidden previews', () => {
   const s = SCRIPT_SOURCE;
-  assert.match(s, /^\/\/ @version\s+1\.1\.1$/m);
+  assert.match(s, /^\/\/ @version\s+1\.1\.2$/m);
   assert.equal((s.match(/function scanEhentaiRows/g) || []).length, 1);
   assert.match(s, /table\.itg\.gltc \.glthumb/);
   assert.match(s, /td\.gl3c\.glname a\[href\]/);

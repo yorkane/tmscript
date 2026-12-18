@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WHC 页面投递
 // @namespace    local.whc.userscript
-// @version      1.1.1
+// @version      1.1.2
 // @description  手动把 WNACG / E-Hentai 当前页面或列表缩略图链接投递到本机 WHC 入口（Dagu），由后台排队下载入库。
 // @match        https://www.wnacg.com/*
 // @match        https://wnacg.com/*
@@ -137,6 +137,24 @@
 
   // Returns 'wnacg' / 'ehentai' for a currently accepted source page, or null.
   // Extend this function together with @match when a new source is supported.
+  // WNACG album id from a path that may carry a numbered-photo-page segment.
+  // Accepted shapes: /photos-index-aid-N.html, /download-index-aid-N.html,
+  // /photos-slide-aid-N.html, and /{photos-index,photos-slide}-page-P-aid-N.html
+  // (P = 1..999999, 1-6 digits, same rules as the WHC backend). Page numbers
+  // only select a photo page of the same album; the submitted URL is always
+  // the original anchor/current href. download-index has no page-qualified form.
+  function wnacgAlbumId(pathname) {
+    var wm = /^\/(photos-index|download-index|photos-slide)-aid-([0-9]+)\.html\/?$/.exec(pathname);
+    if (!wm) {
+      var pm = /^\/(photos-index|photos-slide)-page-([0-9]{1,6})-aid-([0-9]+)\.html\/?$/.exec(pathname);
+      if (!pm || Number(pm[2]) < 1) return null;
+      wm = [null, pm[1], pm[3]];
+    }
+    var albumId = wm[2].replace(/^0+/, '');
+    if (!albumId || albumId.length > 12) return null;
+    return albumId;
+  }
+
   function classifySource(href) {
     var u;
     try {
@@ -147,10 +165,7 @@
     if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
     var host = u.hostname.toLowerCase();
     if (host === 'www.wnacg.com' || host === 'wnacg.com') {
-      var wm = /^\/(photos-index|download-index|photos-slide)-aid-([0-9]+)\.html\/?$/.exec(u.pathname);
-      if (!wm) return null;
-      var albumId = wm[2].replace(/^0+/, '');
-      if (!albumId || albumId.length > 12) return null;
+      if (!wnacgAlbumId(u.pathname)) return null;
       return 'wnacg';
     }
     if (host === 'e-hentai.org') {
@@ -583,9 +598,9 @@
     try { u = new URL(href); } catch (e) { return null; }
     var kind = classifySource(href);
     if (kind === 'wnacg') {
-      var wm = /^\/(?:photos-index|download-index|photos-slide)-aid-([0-9]+)\.html\/?$/.exec(u.pathname);
-      if (!wm) return null;
-      return 'wnacg:' + wm[1].replace(/^0+/, '');
+      var wnid = wnacgAlbumId(u.pathname);
+      if (!wnid) return null;
+      return 'wnacg:' + wnid;
     }
     if (kind === 'ehentai') {
       var em = /^\/g\/([0-9]+)\/([a-fA-F0-9]{4,64})\/?$/.exec(u.pathname);

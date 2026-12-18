@@ -241,5 +241,5 @@ test('e-h Thumbnail view static: real fixture has div.itg.gld + gl3t>a>img, no g
   assert.equal(fx.includes('@supports(display:grid)'), true, 'real thumbnail-view grid CSS kept');
   assert.equal(fx.includes('4411485'), false, 'real gid removed');
   assert.equal(fx.includes('<script'), false, 'no remote/script content');
-  assert.ok(SCRIPT_SOURCE.includes('@version      1.1.1'), 'script unchanged v1.1.1 already supports dm_t');
+  assert.ok(SCRIPT_SOURCE.includes('@version      1.1.2'), 'v1.1.2 still supports dm_t');
 });

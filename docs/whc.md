@@ -1,9 +1,9 @@
 # WHC 页面投递 — Tampermonkey 用户脚本
 
-在 WNACG / E-Hentai 的图库页面右下角显示一个小面板，**手动点击**后把**当前页面 URL** 用表单字段 `url` POST 给 WHC（由 Dagu 排队下载入库）。在列表页，还给图库链接加一枚小的悬浮「**下载**」按钮：点击它提交**该链接的 href**，不打开链接、不提交列表页 URL。覆盖 WNACG 列表（`<img>` 缩略图）、e-hentai Compact 标准列表（标题链接右上角，v1.1.1）和 e-hentai **Thumbnail 缩略图视图**（`dm_t`；v1.1.1 同一脚本已自动支持，见 §3.4）。
+在 WNACG / E-Hentai 的图库页面右下角显示一个小面板，**手动点击**后把**当前页面 URL** 用表单字段 `url` POST 给 WHC（由 Dagu 排队下载入库）。在列表页，还给图库链接加一枚小的悬浮「**下载**」按钮：点击它提交**该链接的 href**，不打开链接、不提交列表页 URL。覆盖 WNACG 列表（`<img>` 缩略图）、e-hentai Compact 标准列表（标题链接右上角，v1.1.1）和 e-hentai **Thumbnail 缩略图视图**（`dm_t`；v1.1.1 同一脚本已自动支持，见 §3.4）。**v1.1.2 起**还直接把 WNACG 的**分页图库 URL**（`photos-index-page-5-aid-N.html` / `photos-slide-page-…`）当作当前页提交，见 §3.5。
 
 - **产物**：[whc.user.js](../whc.user.js)（单文件，可直接导入 Tampermonkey；无构建、无外部依赖、无外部资源）
-- **当前版本**：1.1.1（在 1.1.0 缩略图按钮基础上加入 e-hentai 标准列表 `table.itg.gltc` 行绑定按钮；同一版脚本同时支持 e-hentai Thumbnail 缩略图视图 `dm_t`，本轮只补文档/回归测试，未改脚本）
+- **当前版本**：1.1.2（在 1.1.1 基础上加入 WNACG 分页 URL 识别：`photos-index|photos-slide -page-<1..999999> -aid-<数字>.html`，与原三种 index 表单共用同一 `aid` 去重键；当前页原 href 直接提交）
 - **只在这些站点注入**：`www.wnacg.com`、`wnacg.com`、`e-hentai.org`（不含 ExHentai）。其他站点（包括 Noco、Dagu 管理页、邮箱/支付等）不运行。
 - **不含任何真实入口 URL / 令牌**。入口 URL 由你首次使用时粘贴，只存在 Tampermonkey 的脚本存储（`GM_setValue("whc.endpointUrl", …)`）。
 
@@ -13,7 +13,7 @@
 
 1. Chrome 点 Tampermonkey 图标 → **管理面板**（Dashboard）。
 2. 打开 **实用工具 → 导入文件**，选择 [whc.user.js](../whc.user.js)；或点 **+ 新建脚本**，用 [whc.user.js](../whc.user.js) 全文替换编辑器内容。
-3. 确认 / 保存（Ctrl/Cmd+S）。编辑器顶部应看到 `@version 1.1.1`、`@noframes`，且 `@match` 只有这三条：
+3. 确认 / 保存（Ctrl/Cmd+S）。编辑器顶部应看到 `@version 1.1.2`、`@noframes`，且 `@match` 只有这三条：
    - `https://www.wnacg.com/*`
    - `https://wnacg.com/*`
    - `https://e-hentai.org/*`
@@ -76,7 +76,7 @@ https://da.c.gatepro.cn/whc/<token>      # token: [A-Za-z0-9._~-]{1,256}，可�
    - `<img>`（含 `<picture>` 内的 `<img>`；`data-src`/`srcset` lazy 未加载也算）——用 `getBoundingClientRect()`，**不看** `naturalWidth`/`complete` 等加载状态；
    - 字面 CSS `background-image: url(...)`（`getComputedStyle` 读 anchor 自身/后代及其 `::before`/`::after`），或有非空 `data-bg` / `data-background-image` 的延迟背景。
 3. 显著 = 层宽、高都 **≥ 48 CSS px** 且面积 ≥ 2304 px²。站点 `<li>` 的背景、评分雪碧图、logo、表情、20–30px 图标、纯渐变都不算。**纯文字标题链接不加按钮**（即使 href 指向同一作品）。
-4. **同一作品只留一枚**：按 `(aid)` / `(gid, token)` 归并（忽略 query/fragment/尾斜/大小写 hex/WNACG 三个 index 名差异）；图库图片锚点 + 同 href 的文字标题锚点只选图片层；多个候选时优先 `img` 层，否则更大的背景层。**提交的 URL 始终是该锚点点击瞬间的 `href` 原值，不做改写**。
+4. **同一作品只留一枚**：按 `(aid)` / `(gid, token)` 归并（忽略 query/fragment/尾斜/大小写 hex/WNACG 各 index 名与分页 `-page-<数字>` 的差异——同 `aid` 的 page 变体只留面积最大的那个图片层）；图库图片锚点 + 同 href 的文字标题锚点只选图片层；多个候选时优先 `img` 层，否则更大的背景层。**提交的 URL 始终是该锚点点击瞬间的 `href` 原值，不做改写**。
 5. **e-hentai 标准 compact 列表的行旁路（v1.1.1 新增）**：该站真实列表的缩略图不在链接内，所以另有一条行绑定规则 → 见 §3.3。
 
 **实际页面结构说明（重要）**：
@@ -118,8 +118,20 @@ https://da.c.gatepro.cn/whc/<token>      # token: [A-Za-z0-9._~-]{1,256}，可�
 - **缩略图视图真实结构**（匿名首页实查）：`<div class="itg gld">` → 25 个 `<div class="gl1t">` 卡片。每卡：`<div class="gl3t" style="height:…;width:…"><a href="https://e-hentai.org/g/<gid>/<tok>/"><img …></a></div>`（图在 `<a>` 内）；另有同 href 的标题 `<a><div class="gl4t glname glink">TITLE</div></a>`，以及 `.gl5t` 页脚里的 torrent 小图标链接。卡片尺寸因图高不同（如 233×375 等），有 `@supports(display:grid)` 的 5 列 grid 响应式布局（页面内联样式 + `g.css`）。
 - **自动套用的规则**：这些 `<a>` 就是 §3.2 说的常规「gallery `a[href]` + 内部显著 `<img>`」。所以 25 个图片锚点 → 25 条 record / 25 枚按钮（**不是 50**：标题纯文字锚点无按钮、torrent 15px 小 icon 无按钮，且同 `targetKey` 去重）；按钮在**图片的右下角内侧**（`right-6`, `bottom-6`），不依赖 hover、不点开走图、不改页面 DOM/CSS，也不读页面文字。**不是**把按钮放在隐藏的 `.glthumb` hover 预览上（那是 Compact 列表，由 §3.3 行旁路处理）。
 - **动态/滚动/状态**：与 §3.2 相同——每个链接独立 `下载 → 提交中… → 已受理/重试/待确认`；同一 img 按钮提交中 disabled，其它卡片不受影响；`scroll`/`resize` 用 rAF 重定位，首屏外卡片滚入后出现；`MutationObserver` 处理动态 DOM；点击提交的是**被点缩略图所在锚点当前的 `href`**（保留 query/hash），阻止本次跳转、不提交列表页 URL。
-- **验证**：`test/ehentai-thumbview.test.mjs` 7 个单测（真脚本 + 假 DOM）与 `test/browser-eh-thumbview-smoke.mjs` 的 headless Chrome 截图/断言。fixture [test/fixtures/ehentai-thumbview.html](../test/fixtures/ehentai-thumbview.html) 由匿名真实 dm_t HTML/CSS 清洗（`build-eh-thumb-fixture.mjs`）：25 卡、合成 gid `6600000+`、假 token `aaaaaaaaaaaa`、本地 data-URI 图、去脚本。Chrome 实测 25 卡 / 25 图锚点 / 50 gallery 锚点（含标题）/ 25 按钮，初始 8 个可见且都在自己缩略图内、无重叠；CDP 鼠标点第一枚 → 1 个 mock POST `url=https%3A%2F%2Fe-hentai.org%2Fg%2F6600000%2Faaaaaaaaaaaa%2F`、无跳转 →「已受理」；滚到底（scrollY 2372）后 5 个可见、仍 1 请求；点图片普通区域未被脚本拦截（`defaultPrevented=false`）。另有同伴用匿名真实 dm_t HTML 实测 v1.1.1：25 record/25 按钮、初始 10 可见、底部滚动后 14 可见、点第 0 个只发 1 个 mock POST 并对应其 gallery href、普通点击照常跳转。
+- **验证**：`test/ehentai-thumbview.test.mjs` 7 个单测（真脚本 + 假 DOM）与 `test/browser-eh-thumbview-smoke.mjs` 的 headless Chrome 截图/断言。fixture [test/fixtures/ehentai-thumbview.html](../test/fixtures/ehentai-thumbview.html) 由匿名真实 dm_t HTML/CSS 清洗：25 卡、合成 gid `6600000+`、假 token `aaaaaaaaaaaa`、本地 data-URI 图、去脚本。Chrome 实测 25 卡 / 25 图锚点 / 50 gallery 锚点（含标题）/ 25 按钮，初始 8 个可见且都在自己缩略图内、无重叠；CDP 鼠标点第一枚 → 1 个 mock POST `url=https%3A%2F%2Fe-hentai.org%2Fg%2F6600000%2Faaaaaaaaaaaa%2F`、无跳转 →「已受理」；滚到底（scrollY 2372）后 5 个可见、仍 1 请求；点图片普通区域未被脚本拦截（`defaultPrevented=false`）。另有同伴用匿名真实 dm_t HTML 实测 v1.1.1：25 record/25 按钮、初始 10 可见、底部滚动后 14 可见、点第 0 个只发 1 个 mock POST 并对应其 gallery href、普通点击照常跳转。
 - **限制**：`dm_m` Minimal 视图暂时无按钮；若站点大幅改版使缩略图不再位于 gallery `a[href]` 内且失去显著 img/背景层，则不显示按钮（可回退右下角面板）；按钮可能覆盖缩略图右下角 72×30 小块。不宣称所有 e-h 皮肤都覆盖。
+
+### 3.5 WNACG 分页图库 URL（v1.1.2 新增）
+
+WNACG 的分页看图页 URL 形如 `https://www.wnacg.com/photos-index-page-5-aid-414198.html`（另有 `photos-slide-page-5-aid-414198.html`）。v1.1.1 之前这样的当前页会被判为「暂不支持」。**v1.1.2** 起与 WHC 后端的校验/规范化规则一致：
+
+- 允许的路径：`/{photos-index|photos-slide}-page-<1..999999>-aid-<1..12位数字>.html`，可带一个尾 `/`、可带 query/hash；page 必须是 1–6 位数字且数值 ≥1（`page-0`、7 位、`page-abc` 拒绝）。`download-index` **没有**分页形态（`download-index-page-…` 仍拒绝）。旧三形态 `/{photos-index|download-index|photos-slide}-aid-<数字>.html` 不变。
+- **点右下角主按钮「投递到 WHC」**：当前页就是分页 URL 时**直接提交这个原 href**（不显示「暂不支持」，也不需要点 override）。请求正文仍是 `url=<encodeURIComponent(location.href)>`——**不剥离 page、不自行改写为 base**；page 的含义与规范化（canonical 统一为 `https://www.wnacg.com/photos-index-aid-<aid>.html`）由后端处理，后端会用同一 aid 做幂等。
+- **点击之后**：与 §5 相同——`202 {ok:true,runId}` 只代表 Dagu 已受理（不代表下载完成）。分页 URL 已由后端规范化到整本 `aid`；若该作品已在库，后端会跳过。
+- **列表/推荐缩略图按钮**：任何符合上述形态的图库 `a[href]`（如推荐区 `a.ar_item` 的 base album 链接）照常得到「下载」按钮并提交它自己的 href；分页页上的**每张图片卡片链接是 `photos-view-id-<id>.html`**（不是图库），所以没有按钮；**分页文字链接**（`photos-index-page-1-aid-…` 等纯文字 `a`）无图片层、没有按钮；`feed-index-aid`、`comment-index-aid`、`download-index-page` 等仍不支持。当前页分页 URL 可用主面板投递。
+- **去重**：同一 `aid` 的 base、`photos-slide`、不同 page 变体的缩略图锚点仍只留**一枚**按钮（按 `targetKey = wnacg:<去前导0的aid>`）；不同 `aid` 各自一枚。按钮提交的是「被选中的那个锚点」当时的 href（保留其 page/query/hash）。
+- **只读实查（2026-12-18，匿名）**：真实 page-5 页面 `/photos-index-page-5-aid-414198.html` 是 049–060 页，12 张卡片是 `a[href="/photos-view-id-…"] > img`（24 个 img 重复其中 12 个 view-id），另有 6 个推荐作品 `.ar_item`（`a.ar_item > .ar_cover > img`，href 为 `photos-index-aid-<其它aid>.html`）、9 个页数文字链接与 feed/comment 文字链接——脚本只给 6 个推荐作品各一枚按钮，view-id/文字链不加按钮。该样本 **未提交任何真实请求**（不在库，真实提交会触发下载）；仅读公开 HTML 与 mock 测试。
+- **测试**：`test/wnacg-pages.test.mjs`（5 个：主面板分页直投 / 严格边界拒绝 / 同 aid 多种 page 变体去重 / 真实 page-5 形状推荐区 6 按钮 / page-5 slide 缩略按钮），`npm run test:wnacg-pages`。
 
 ## 4. 请求契约（与后端一致）
 
@@ -160,7 +172,7 @@ url=<encodeURIComponent(...)>          # new URLSearchParams({ url: href }).toSt
 UserScript 头（完整见文件顶部）：
 
 - `@match` 只有 `https://www.wnacg.com/*`, `https://wnacg.com/*`, `https://e-hentai.org/*`
-- `@noframes`、`@run-at document-idle`、`@version 1.1.1`、`@namespace local.whc.userscript`
+- `@noframes`、`@run-at document-idle`、`@version 1.1.2`、`@namespace local.whc.userscript`
 - `@grant`：`GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_registerMenuCommand`, `GM_xmlhttpRequest`（仅此 5 个）
 - `@connect da.c.gatepro.cn`（仅这一个跨域目标）
 
@@ -171,6 +183,7 @@ UserScript 头（完整见文件顶部）：
 | 页面 | 行为 |
 | --- | --- |
 | `https://www.wnacg.com/{photos-index\|download-index\|photos-slide}-aid-<数字>.html`（`wnacg.com` 裸域亦可，可带 query/hash） | 直接提交当前 `location.href` |
+| `https://www.wnacg.com/{photos-index\|photos-slide}-page-<1..999999>-aid-<数字>.html`（裸域亦可，可带 query/hash/尾斜；v1.1.2） | 直接提交当前 `location.href`（保留 page，不改写） |
 | `https://e-hentai.org/g/<数字>/<4–64 位十六进制>/`（可无尾斜、可带 query/hash） | 直接提交当前 `location.href` |
 | 这两站上的其它页面（首页/列表/搜索、HTTP 网址、路径不符等） | 主按钮点击**不发请求**，显示「当前页面暂不支持直接投递」，并出现次级按钮「**仍要提交当前页**」；点它才会提交给后端判定 |
 
@@ -200,11 +213,12 @@ UserScript 头（完整见文件顶部）：
 
 ## 7. 本地测试
 
-完整源码测试位于本仓库 `test/`，无第三方依赖，需要 Node.js 24。
+完整源码测试位于本仓库 `test/`，无第三方依赖，需要 Node.js 24（原验证环境 Node 24.21.0）。
 
 ```sh
 npm run check
-npm test                 # 57 tests / 57 pass
+npm test                 # 5 个 node:test 文件 → 62 tests / 62 pass
+npm run test:wnacg-pages # 仅 WNACG 分页 URL 的 5 个单测
 npm run test:browser     # 可选：headless Chrome 本地 fixture 冒烟（macOS）
 ```
 
@@ -216,16 +230,26 @@ npm run test:browser     # 可选：headless Chrome 本地 fixture 冒烟（macO
 
 | 文件 | 说明 |
 | --- | --- |
-| [whc.user.js](../whc.user.js) | **要安装的最终单文件用户脚本**（v1.1.1，自包含） |
+| [whc.user.js](../whc.user.js) | **要安装的最终单文件用户脚本**（v1.1.2，自包含） |
 | [README.md](../README.md) | 仓库首页：安装、更新、仓库用途 |
+| [CHANGELOG.md](../CHANGELOG.md) | 版本变更记录 |
 | [docs/whc.md](./whc.md) | 本说明：WHC 脚本的行为、权限、测试 |
 | [package.json](../package.json) | 本地测试脚本（无依赖，type=module） |
 | [test/whc.test.mjs](../test/whc.test.mjs) | 29 个原有面板测试 |
 | [test/thumb.test.mjs](../test/thumb.test.mjs) | 14 个 WNACG 缩略图 overlay 测试 |
 | [test/ehentai.test.mjs](../test/ehentai.test.mjs) | 7 个 e-h 标准列表行绑定测试 |
 | [test/ehentai-thumbview.test.mjs](../test/ehentai-thumbview.test.mjs) | 7 个 e-h Thumbnail dm_t 缩略图视图测试 |
+| [test/wnacg-pages.test.mjs](../test/wnacg-pages.test.mjs) | 5 个 WNACG 分页 URL 测试（v1.1.2） |
 | [test/fixtures/ehentai-gltc.html](../test/fixtures/ehentai-gltc.html) | 脱敏的 25 行 e-h 标准列表合成 fixture |
 | [test/fixtures/ehentai-thumbview.html](../test/fixtures/ehentai-thumbview.html) | 脱敏的 25 卡 e-h dm_t 合成 fixture |
 | [test/harness.mjs](../test/harness.mjs) | 最小假 DOM + GM_* mock，执行真实 userscript |
 | test/browser-*.mjs | 4 个可选 headless Chrome 本地 fixture 冒烟 |
 | [test/live-wnacg-readonly.mjs](../test/live-wnacg-readonly.mjs) | 可选匿名只读真实 WNACG 页面复核（GM mock，不提交） |
+
+## 9. v1.1.2 更新摘要（WNACG 分页 URL）
+
+- 主面板现在识别 `https://www.wnacg.com/photos-index-page-5-aid-414198.html` 及 `photos-slide-page-…` 分页浏览 URL，直接提交当前原 href（不剥离 page）。
+- 允许 `page-1..999999`（1–6 位、≥1）；`download-index` 没有分页形态。旧三种图库详情 URL 与 e-hentai 规则不变。
+- 同一 `aid` 的 base / slide / 不同 page 缩略图只保留一枚按钮，并按 `aid` 去重；按钮仍提交被选中锚点自身的 href。
+- 规范化/去重由 WHC 后端按同一 `aid` 处理；202 只表示已受理。
+- 新增 `test/wnacg-pages.test.mjs` 5 个单测，共 62 个单测通过。
