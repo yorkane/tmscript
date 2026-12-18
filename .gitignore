@@ -1,0 +1,19 @@
+# Runtime/test output (headless browser screenshots + JSON), not source
+evidence/
+
+# Node
+node_modules/
+coverage/
+
+# Local environment, secrets and temporary files
+.env
+.env.*
+.whc-ingest-url
+*.log
+*.pem
+*.key
+
+# OS/editor
+.DS_Store
+.idea/
+.vscode/

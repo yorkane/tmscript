@@ -1,0 +1,19 @@
+{
+  "name": "whc-userscript",
+  "version": "1.1.1",
+  "private": true,
+  "type": "module",
+  "description": "Tampermonkey userscript: manually submit the current WNACG / E-Hentai page URL and list thumbnail or e-hentai row gallery URLs to the local WHC endpoint (Dagu).",
+  "scripts": {
+    "test": "node --test test/whc.test.mjs test/thumb.test.mjs test/ehentai.test.mjs test/ehentai-thumbview.test.mjs",
+    "test:legacy": "node --test test/whc.test.mjs",
+    "test:thumbs": "node --test test/thumb.test.mjs",
+    "test:eh": "node --test test/ehentai.test.mjs",
+    "test:browser": "node test/browser-smoke.mjs",
+    "test:browser:thumbs": "node test/browser-thumb-smoke.mjs",
+    "test:browser:eh": "node test/browser-eh-smoke.mjs",
+    "check": "node --check whc.user.js",
+    "test:eh-thumbview": "node --test test/ehentai-thumbview.test.mjs",
+    "test:browser:eh-thumbview": "node test/browser-eh-thumbview-smoke.mjs"
+  }
+}
